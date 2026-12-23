@@ -4,7 +4,7 @@ import { sync, post, validUrl, ERRORS } from './sync.js';
 import { icon } from './icons.js';
 import { setupManage } from './manage.js';
 
-const VERSION = '1.3.0'; // 與 sw.js 相同
+const VERSION = '1.3.1'; // 與 sw.js 相同
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const money = n => C.round(n).toLocaleString('en-US').replace('-', '−');
@@ -217,6 +217,7 @@ function resultView() {
 /* ---------- 統計 ---------- */
 
 const exact = n => (Math.round(n * 100) / 100).toLocaleString('en-US').replace('-', '−');
+const periodName = () => S.statMode === 'year' ? `${S.date.slice(0, 4)} 年` : monthName(S.date.slice(0, 7));
 const inPeriod = t => t['日期'].startsWith(S.date.slice(0, PERIOD[S.statMode]));
 
 function statsView() {
@@ -225,11 +226,10 @@ function statsView() {
   const amount = mine ? C.mineOf : t => t['總額'];
   const groups = C.group(out, mine ? C.lineOf : t => t['大類'], amount);
   const spent = groups.reduce((s, g) => s + g.sum, 0), income = C.sums(list).income;
-  const [y, m] = S.date.split('-').map(Number);
   S.names = groups.map(g => g.name);
   return `${seg('statby', [['mine', '我的花費'], ['all', '家庭全部']], S.statBy)}
     <div style="height:8px"></div>${seg('statmode', [['month', '月'], ['year', '年']], S.statMode)}
-    <div class="period"><button data-a="statmove" data-v="-1" aria-label="上一期">${icon('left')}</button><button data-a="now" aria-label="回到今天">${y} 年${S.statMode === 'month' ? ` ${m} 月` : ''}</button><button data-a="statmove" data-v="1" aria-label="下一期">${icon('right')}</button></div>
+    <div class="period"><button data-a="statmove" data-v="-1" aria-label="上一期">${icon('left')}</button><button data-a="now" aria-label="回到今天">${periodName()}</button><button data-a="statmove" data-v="1" aria-label="下一期">${icon('right')}</button></div>
     ${mine ? `<div class="totals"><button data-a="stat" data-v="income"><span class="mute small">收入</span><b class="num in">${money(income)}</b></button>
       <button data-a="stat" data-v="out"><span class="mute small">支出</span><b class="num">${money(spent)}</b></button>
       <button data-a="stat" data-v="net"><span class="mute small">結餘</span><b class="num ${income < spent ? 'bad' : ''}">${money(income - spent)}</b></button></div>
@@ -251,7 +251,7 @@ function groupsView(groups, sum, action) {
   }).join('')}</div>`;
 }
 
-/* 點數字後看到的組成交易。每層：title、pick 取得交易、mine 是否用我的負擔、by 再依哪一欄分組 */
+/* 點數字後看到的組成交易。每層：title、pick 取得交易、mine 是否用我的負擔、by 再依哪一欄分組、when 正在看的年月 */
 function openDrill(d) { S.drill.push(d); paintDrill(); }
 const amountOf = d => t => (d.net && t['類型'] === '支出' ? -1 : 1) * (d.mine ? C.mineOf(t) : t['總額']);
 const keyOf = by => by === 'line' ? C.lineOf : t => t[by];
@@ -261,7 +261,7 @@ function paintDrill() {
   const sum = list.reduce((s, t) => s + amount(t), 0);
   const groups = d.by ? C.group(list, keyOf(d.by), amount) : [];
   d.names = groups.map(g => g.name);
-  $('#layer').innerHTML = `<section class="entry" id="drill" role="dialog" aria-label="${esc(d.title)}"><div class="bar"><button class="icon-btn" data-a="back" aria-label="返回">${icon('left')}</button><h1 style="font-size:18px">${esc(d.title)}</h1><span style="width:44px"></span></div>
+  $('#layer').innerHTML = `<section class="entry" id="drill" role="dialog" aria-label="${esc(d.title)}"><div class="bar"><button class="icon-btn" data-a="back" aria-label="返回">${icon('left')}</button><div style="text-align:center;min-width:0;padding:4px 0 8px"><h1 style="font-size:18px">${esc(d.title)}</h1>${d.when ? `<div class="mute small when">${d.when}</div>` : ''}</div><span style="width:44px"></span></div>
     <div style="flex:1;overflow-y:auto;padding:0 4px 24px"><div class="totals" style="grid-template-columns:1fr 1fr"><div><span class="mute small">${d.net ? '結餘' : d.mine ? '我的部分' : '總額'}</span><b class="num">${money(sum)}</b></div><div><span class="mute small">筆數</span><b class="num">${list.length}</b></div></div>
     <div style="height:12px"></div>${groups.length > 1 || d.by === '大類' ? groupsView(groups, sum, 'deeper') + '<div style="height:12px"></div>' : ''}
     ${list.length ? rowsView(list, { mine: d.mine, date: true }) : '<div class="empty"><p>沒有交易</p></div>'}</div></section>`;
@@ -670,23 +670,23 @@ const act = {
   stat: v => {
     const mine = S.statBy === 'mine';
     const of = type => () => S.tx.filter(t => inPeriod(t) && (mine || t['帳本'] === '公帳') && (!type || t['類型'] === type));
-    if (v === 'income') openDrill({ title: '收入', pick: of('收入'), mine: true, by: '大類' });
-    if (v === 'out') openDrill({ title: '支出', pick: of('支出'), mine, by: mine ? 'line' : '大類' });
-    if (v === 'net') openDrill({ title: '結餘', pick: of(''), mine: true, net: true });
+    if (v === 'income') openDrill({ title: '收入', when: periodName(), pick: of('收入'), mine: true, by: '大類' });
+    if (v === 'out') openDrill({ title: '支出', when: periodName(), pick: of('支出'), mine, by: mine ? 'line' : '大類' });
+    if (v === 'net') openDrill({ title: '結餘', when: periodName(), pick: of(''), mine: true, net: true });
   },
   line: v => {
     const mine = S.statBy === 'mine', name = S.names[v], key = keyOf(mine ? 'line' : '大類');
-    openDrill({ title: name, mine, by: name === C.SHARED_LINE ? '大類' : '子類', pick: () => S.tx.filter(t => inPeriod(t) && t['類型'] === '支出' && (mine || t['帳本'] === '公帳') && key(t) === name) });
+    openDrill({ title: name, when: periodName(), mine, by: name === C.SHARED_LINE ? '大類' : '子類', pick: () => S.tx.filter(t => inPeriod(t) && t['類型'] === '支出' && (mine || t['帳本'] === '公帳') && key(t) === name) });
   },
   deeper: v => {
     const d = S.drill.at(-1), name = d.names[v], key = keyOf(d.by);
-    openDrill({ title: name || '無子類', mine: d.mine, by: d.by === '子類' ? '' : name === C.SHARED_LINE ? '大類' : '子類', pick: () => d.pick().filter(t => key(t) === name) });
+    openDrill({ title: name || '無子類', when: d.when, mine: d.mine, by: d.by === '子類' ? '' : name === C.SHARED_LINE ? '大類' : '子類', pick: () => d.pick().filter(t => key(t) === name) });
   },
   back: () => { S.drill.pop(); closeLayer(); },
   month: v => { S.month = v === '0' ? C.today().slice(0, 7) : C.shift(S.month + '-01', 'month', Number(v)).slice(0, 7); render(); },
   part: v => {
     const m = S.month;
-    openDrill({ title: { all: '公帳合計', mine: '我付的', paid: partner() + '先付的' }[v], by: '大類', pick: () => C.inMonth(S.tx, m).filter(t => v === 'all' || (t['付款人'] === '我') === (v === 'mine')) });
+    openDrill({ title: { all: '公帳合計', mine: '我付的', paid: partner() + '先付的' }[v], when: monthName(m), by: '大類', pick: () => C.inMonth(S.tx, m).filter(t => v === 'all' || (t['付款人'] === '我') === (v === 'mine')) });
   },
   adjust: adjustSheet,
   doadjust: doAdjust,
