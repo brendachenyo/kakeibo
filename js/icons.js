@@ -5,6 +5,10 @@ const P = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   people: '<circle cx="9" cy="8" r="3"/><path d="M3 19c0-3.3 2.7-5 6-5s6 1.7 6 5M16 5.5a3 3 0 0 1 0 5M18 14.5c2 .7 3 2.200 3 4.500"/>',
   more: '<circle cx="5" cy="12" r="1.300"/><circle cx="12" cy="12" r="1.300"/><circle cx="19" cy="12" r="1.300"/>',
+  up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  down: '<path d="M12 5v14M6 13l6 6 6-6"/>',
+  repeat: '<path d="M5 11V9a3 3 0 0 1 3-3h11M16 3l3 3-3 3M19 13v2a3 3 0 0 1-3 3H5M8 21l-3-3 3-3"/>',
+  export: '<path d="M12 15V4M8 8l4-4 4 4M5 14v6h14v-6"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   left: '<path d="M15 5l-7 7 7 7"/>',
   right: '<path d="M9 5l7 7-7 7"/>',
@@ -34,5 +38,6 @@ const P = {
   bank: '<path d="M4 9l8-5 8 5zM6 9v8M10 9v8M14 9v8M18 9v8M4 20h16"/>',
   back: '<path d="M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10H8"/>',
 };
+export const CHOICES = ['food', 'car', 'bag', 'home', 'ticket', 'phone', 'medical', 'heart', 'child', 'paw', 'plane', 'gift', 'shield', 'wallet', 'coin', 'bank', 'chart', 'people', 'plus', 'back', 'dots'];
 export const icon = (name, size = 24) =>
   `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name] || P.dots}</svg>`;

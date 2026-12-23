@@ -74,6 +74,7 @@ export const applyPull = (data, hash) => run(['tx', 'kv'], 'readwrite', async t 
   const kv = t.objectStore('kv');
   await ask(kv.put(data.meta, 'meta'));
   await ask(kv.put(data.skipped, 'skipped'));
+  await ask(kv.put(data.gone || [], 'gone'));
   await ask(kv.put(hash, 'hash'));
 });
 

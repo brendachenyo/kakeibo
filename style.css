@@ -71,6 +71,23 @@ nav .add { color: var(--on-main); background: var(--main); border-radius: 14px; 
 .tag { font-size: 12px; border: 1px solid currentColor; border-radius: 6px; padding: 1px 6px; margin-left: 8px; }
 .copy { width: 100%; border: 1px solid var(--line); border-radius: 11px; background: var(--card); padding: 12px; }
 
+/* 管理頁 */
+.page { flex: 1; overflow-y: auto; padding: 0 4px 24px; }
+.menu { display: flex; align-items: center; gap: 12px; }
+.three { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.three .btn { margin: 0; min-height: 44px; }
+.due-row { padding-bottom: 12px; } .due-row + .due-row { border-top: 1px solid var(--line); }
+.item { display: flex; align-items: center; border-top: 1px solid var(--line); }
+.item:first-child { border-top: 0; }
+.item .row { border: 0; min-width: 0; flex: 1; }
+.item .icon-btn { color: var(--mute); }
+.off { opacity: .5; }
+.picks { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.picks label { position: relative; min-height: 44px; display: grid; place-items: center; border-radius: 10px; }
+.picks input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; }
+.picks label:has(:checked) { background: var(--soft); outline: 2px solid var(--main); }
+.picks i { width: 26px; height: 26px; border-radius: 50%; }
+
 /* 表單 */
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-top: 14px; }
 .card h2 { font-size: 16px; margin-bottom: 8px; }

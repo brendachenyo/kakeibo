@@ -2,8 +2,9 @@ import * as C from './calc.js';
 import * as DB from './db.js';
 import { sync, post, validUrl, ERRORS } from './sync.js';
 import { icon } from './icons.js';
+import { setupManage } from './manage.js';
 
-const VERSION = '1.1.0'; // 與 sw.js 相同
+const VERSION = '1.2.0'; // 與 sw.js 相同
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const money = n => C.round(n).toLocaleString('en-US').replace('-', '−');
@@ -19,8 +20,8 @@ const S = {
 /* ---------- 資料 ---------- */
 
 async function reload() {
-  const [recs, meta, lastSync, skipped] = await Promise.all([DB.all(), DB.get('meta'), DB.get('lastSync'), DB.get('skipped')]);
-  Object.assign(S, { recs, meta, lastSync, skipped, months: {}, tx: [] });
+  const [recs, meta, lastSync, skipped, gone, status] = await Promise.all([DB.all(), ...['meta', 'lastSync', 'skipped', 'gone', 'status'].map(DB.get)]);
+  Object.assign(S, { recs, meta, lastSync, skipped, status: status || {}, known: new Set([...recs.map(x => x.id), ...(gone || [])]), months: {}, tx: [] });
   for (const { id, d } of recs) {
     if (id.startsWith('m:')) S.months[d['結算月份']] = d;
     else if (!d['已刪除']) S.tx.push(d);
@@ -52,7 +53,7 @@ async function runSync(manual) {
   S.busy = false;
   await reload();
   // 正在輸入時不重畫底下的畫面，以免打斷搜尋或表單
-  if (document.activeElement?.closest?.('#app input, #app select')) paintPill(); else { render(); if (S.drill.length && !S.form && $('#drill')) paintDrill(); }
+  if (document.activeElement?.closest?.('#app input, #app select')) paintPill(); else { render(); if (S.drill.length && !S.form && $('#drill') && !$('#drill input:focus')) paintDrill(); }
 }
 
 /* ---------- 共用畫面 ---------- */
@@ -154,7 +155,7 @@ function periodLabel() {
 function listView() {
   const f = S.filter, n = Object.values(f).filter(Boolean).length, range = f.from || f.to;
   const names = k => [...new Set(S.tx.map(t => t[k]).filter(Boolean))];
-  return `${seg('mode', [['day', '日'], ['month', '月'], ['year', '年'], ['all', '全部']], S.mode)}
+  return `${dueView()}${seg('mode', [['day', '日'], ['month', '月'], ['year', '年'], ['all', '全部']], S.mode)}
     ${range ? `<div class="period"><span class="mute small" style="padding:12px 4px">${esc(f.from || '最早')} 到 ${esc(f.to || '最新')}</span></div>`
     : S.mode === 'all' ? '' : `<div class="period"><button data-a="move" data-v="-1" aria-label="上一期">${icon('left')}</button>
       <button data-a="now" aria-label="回到今天">${periodLabel()}</button><button data-a="move" data-v="1" aria-label="下一期">${icon('right')}</button></div>`}
@@ -186,6 +187,13 @@ function rowsView(list, { mine = false, date = false } = {}) {
       <span class="mid"><span>${esc(t['名稱'] || t['子類'] || t['大類'])}</span><span class="mute small">${esc(info.join('・'))}</span></span>
       <span class="amt num ${inc ? 'in' : ''}">${inc ? '+' : ''}${money(part ? C.myShare(t) : t['總額'])}<small>${esc(note)}</small></span></button>`;
   }).join('')}</div>`;
+}
+/** 到期、等待確認的固定收支。 */
+function dueView() {
+  S.due = C.dueList(S.meta['固定收支'] || [], S.known, C.today());
+  if (!S.due.length) return '';
+  return `<div class="card" style="margin:0 0 14px"><h2>待確認的固定收支</h2>${S.due.slice(0, 20).map((x, i) => `<div class="due-row"><div class="line"><span>${esc(x.rule['名稱'])}<br><span class="mute small">${x.date.replaceAll('-', '/')}・${esc(x.rule['類型'] === '收入' ? '收入' : x.rule['帳本'])}</span></span><b class="num">${money(x.rule['金額'])}</b></div>
+    <div class="three"><button class="btn alt" data-a="dueskip" data-v="${i}">略過</button><button class="btn alt" data-a="dueedit" data-v="${i}">改金額</button><button class="btn" data-a="dueok" data-v="${i}">入帳</button></div></div>`).join('')}</div>`;
 }
 function resultView() {
   const list = visible(), sum = C.sums(list);
@@ -248,6 +256,7 @@ function openDrill(d) { S.drill.push(d); paintDrill(); }
 const amountOf = d => t => (d.net && t['類型'] === '支出' ? -1 : 1) * (d.mine ? C.mineOf(t) : t['總額']);
 const keyOf = by => by === 'line' ? C.lineOf : t => t[by];
 function paintDrill() {
+  if (S.drill.at(-1).view) { paintPage(); return; }
   const d = S.drill.at(-1), list = d.pick().sort(newest), amount = amountOf(d);
   const sum = list.reduce((s, t) => s + amount(t), 0);
   const groups = d.by ? C.group(list, keyOf(d.by), amount) : [];
@@ -256,6 +265,15 @@ function paintDrill() {
     <div style="flex:1;overflow-y:auto;padding:0 4px 24px"><div class="totals" style="grid-template-columns:1fr 1fr"><div><span class="mute small">${d.net ? '結餘' : d.mine ? '我的部分' : '總額'}</span><b class="num">${money(sum)}</b></div><div><span class="mute small">筆數</span><b class="num">${list.length}</b></div></div>
     <div style="height:12px"></div>${groups.length > 1 || d.by === '大類' ? groupsView(groups, sum, 'deeper') + '<div style="height:12px"></div>' : ''}
     ${list.length ? rowsView(list, { mine: d.mine, date: true }) : '<div class="empty"><p>沒有交易</p></div>'}</div></section>`;
+}
+
+/** 「更多」裡的各個頁面，和點數字的頁面共用返回順序。 */
+function paintPage() {
+  const d = S.drill.at(-1), old = $('#drill .page'), keep = old?.dataset.title === d.title ? old.scrollTop : 0;
+  $('#layer').innerHTML = `<section class="entry" id="drill" role="dialog" aria-label="${esc(d.title)}"><div class="bar"><button class="icon-btn" data-a="back" aria-label="返回">${icon('left')}</button><h1 style="font-size:18px">${esc(d.title)}</h1>
+    ${d.button ? `<button data-a="${d.button[0]}" style="color:var(--main);font-weight:600;padding:0 10px">${d.button[1]}</button>` : '<span style="width:44px"></span>'}</div>
+    <div class="page" data-title="${esc(d.title)}">${d.view()}</div></section>`;
+  $('#drill .page').scrollTop = keep;
 }
 
 /* ---------- 公帳 ---------- */
@@ -377,6 +395,10 @@ function moreView() {
       <button class="btn" data-a="sync" ${S.busy ? 'disabled' : ''}>${S.busy ? '同步中⋯' : '立即同步'}</button>
       <button class="btn alt" data-a="reset" ${n || S.busy ? 'disabled' : ''}>清除本機資料並重新下載</button>
       ${n ? '<p class="mute small">有未同步資料時不能清除。</p>' : ''}</div>
+    <div class="card" style="padding:4px 16px">${[['trips', 'plane', '旅程'], ['rules', 'repeat', '固定收支'], ['cats', 'list', '類別'], ['pays', 'card', '付款方式'], ['recon', 'search', '信用卡核對'], ['export', 'export', '匯出 CSV']]
+    .map(([a, i, t]) => `<button class="line" data-a="${a}"><span class="menu">${icon(i, 20)}${t}</span>${icon('right', 18)}</button>`).join('')}</div>
+    <div class="card"><h2>自動工作</h2><p>固定收支上次執行：<span class="num">${esc(S.status.daily || '尚未執行')}</span></p><p>上次備份試算表：<span class="num">${esc(S.status.backup || '尚未備份')}</span></p>
+      ${S.status.daily && S.status.daily < C.shift(C.today(), 'day', -2) ? '<p class="bad">每天的自動工作已經超過兩天沒有執行，請到 Apps Script 重新執行 setup。</p>' : ''}</div>
     <div class="card"><h2>不要記的項目</h2><p>以下項目會造成重複計算：</p><p>繳信用卡費、自己帳戶之間轉帳、買賣股票、${esc(partner())}的月結轉帳。</p>
       <p class="mute small">退款：輸入金額時先按「−」。海外刷卡：在記一筆的「更多」打開「加海外手續費」。</p></div>
     <div class="card"><h2>資料與金鑰</h2><p>資料都存在你的 Google 試算表。</p>
@@ -390,6 +412,7 @@ function moreView() {
 function newForm(from) {
   const date = C.today();
   const active = pays().filter(p => p['啟用']);
+  if (!cats().some(c => c['啟用'] && c['類型'] === '支出' && c['大類'] === S.last.big)) S.last.big = '';
   const pay = active.some(p => p['名稱'] === S.last.pay) ? S.last.pay : active[0]?.['名稱'] || '';
   const t = from
     ? { ...from, '日期': date, '結算月份': from['帳本'] === '公帳' ? date.slice(0, 7) : '', '固定規則 id': '' }
@@ -532,7 +555,7 @@ async function saveForm() {
     const items = await guard(f.isNew ? null : S.tx.find(x => x.id === t.id), t);
     if (!items) return;
     await DB.save(...items);
-    if (f.isNew && d['類型'] === '支出') {
+    if (f.isNew && !f.fixed && d['類型'] === '支出') {
       S.last = { book: d['帳本'], pay: d['付款方式'] || f.lastPay, big: f.autoTrip ? S.last.big : d['大類'] };
       await DB.set('last', S.last);
     }
@@ -558,6 +581,7 @@ const dirty = () => S.form && JSON.stringify([S.form.t, S.form.expr, S.form.fee,
 /* ---------- 操作 ---------- */
 
 const act = {
+  ...setupManage({ S, $, C, esc, money, exact, options, seg, sheet, say, badge, colorOf, rowsView, newest, openDrill, paintDrill, closeLayer, render, reload, toast, confirmBox, cats, pays, trips, partner, number, byOrder, inUse: (k, v) => S.tx.some(t => t[k] === v) }),
   tab: v => { if (v === 'add') return newForm(); S.tab = v; render(); },
   pill: async () => { if (S.form) return runSync(true); S.tab = 'more'; render(); },
   connect,
@@ -625,6 +649,21 @@ const act = {
   fee: () => { const f = S.form; f.fee = !f.fee; f.feeManual = null; paintEntry(); },
   save: saveForm,
   noop: () => {},
+  dueok: async v => {
+    const x = S.due[v], now = C.stamp();
+    const items = await guard(null, { ...C.fixedTx(x.rule, x), '建立時間': now, '更新時間': now });
+    if (items) await commit(items, '已入帳');
+  },
+  dueedit: v => {
+    const x = S.due[v], t = C.fixedTx(x.rule, x);
+    S.form = { t, isNew: true, fixed: true, expr: String(t['原幣金額']), ...feeState(t), lastPay: t['付款方式'], autoTrip: '', skipTrip: true, more: false };
+    openEntry();
+  },
+  dueskip: async v => {
+    const x = S.due[v], now = C.stamp();
+    if (!await confirmBox('略過這一期？', `${x.rule['名稱']}　${x.date.replaceAll('-', '/')}。這一期不會入帳，也不會再出現。`, '略過')) return;
+    await commit([{ id: x.id, d: { ...C.fixedTx(x.rule, x), '建立時間': now, '更新時間': now, '已刪除': true } }], '已略過');
+  },
   statby: v => { S.statBy = v; render(); },
   statmode: v => { S.statMode = v; render(); },
   statmove: v => { S.date = C.shift(S.date, S.statMode, Number(v)); render(); },

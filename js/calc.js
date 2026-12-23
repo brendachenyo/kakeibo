@@ -88,7 +88,7 @@ export function frequent(list, max = 8) {
 }
 
 export function tripOn(trips, date) {
-  return trips.find(t => t['開始日'] && t['結束日'] && t['開始日'] <= date && date <= t['結束日']) || null;
+  return trips.find(t => t['狀態'] !== '已結束' && t['開始日'] && t['結束日'] && t['開始日'] <= date && date <= t['結束日']) || null;
 }
 
 export function uuid() {
@@ -151,4 +151,47 @@ export function lockedChange(old, now, isSettled) {
   const locked = from || to;
   if (!locked || from && to && !adjust) return month && month !== now?.['結算月份'] ? { month, adjust: 0, silent: true } : null;
   return { locked, month, adjust, target: from ? nextOpen(from, isSettled) : month };
+}
+
+/* ---------- 固定收支（後端 periods_、fixedId_ 有相同規則） ---------- */
+
+/** 從開始日到 until（含）應該有的每一期。 */
+export function periods(rule, until) {
+  const out = [], yearly = rule['週期'] === '每年';
+  const end = rule['結束日'] && rule['結束日'] < until ? rule['結束日'] : until;
+  let y = Number(rule['開始日'].slice(0, 4)), m = Number((yearly ? rule['日期'] : rule['開始日'].slice(5)).slice(0, 2));
+  const day = Number(yearly ? rule['日期'].slice(3) : rule['日期']);
+  for (let i = 0; i < 1200; i++) {
+    const last = new Date(Date.UTC(y, m, 0)).getUTCDate(), ym = `${y}-${String(m).padStart(2, '0')}`;
+    const date = `${ym}-${String(Math.min(day, last)).padStart(2, '0')}`;
+    if (date > end || rule['總期數'] && out.length >= rule['總期數']) break;
+    if (date >= rule['開始日']) out.push({ period: yearly ? String(y) : ym, date });
+    if (yearly) y++; else if (++m > 12) { m = 1; y++; }
+  }
+  return out;
+}
+export const fixedId = (rule, period) => rule.id.slice(0, 24) + period.replace('-', '').padStart(12, '0');
+
+export function fixedTx(rule, p) {
+  return complete({
+    id: fixedId(rule, p.period), '日期': p.date, '類型': rule['類型'], '帳本': rule['帳本'], '付款人': rule['付款人'], '大類': rule['大類'], '子類': rule['子類'],
+    '旅程': '', '名稱': rule['名稱'], '幣別': 'TWD', '原幣金額': rule['金額'], '匯率': 1, '海外手續費': 0, '我的比例': rule['我的比例'],
+    '付款方式': rule['付款方式'], '結算月份': p.date.slice(0, 7), '固定規則 id': `${rule.id}:${p.period}`, '備註': '', '建立時間': '', '更新時間': '', '已刪除': false,
+  });
+}
+/** 已到期、還沒確認或略過的「到期確認」項目。known 是已經處理過的交易 id。 */
+export function dueList(rules, known, date) {
+  return rules.filter(r => r['啟用'] && r['模式'] === '到期確認')
+    .flatMap(rule => periods(rule, date).map(p => ({ rule, ...p, id: fixedId(rule, p.period) })))
+    .filter(x => !known.has(x.id)).sort((a, b) => a.date < b.date ? -1 : 1);
+}
+
+/** 匯出 CSV：加 BOM 讓 Excel 正確顯示中文；像公式的文字前面加單引號。 */
+export function csv(cols, list) {
+  const cell = v => {
+    let s = String(v ?? '');
+    if (typeof v === 'string' && /^[=+\-@\t\r]/.test(v)) s = "'" + s;
+    return /[",\r\n]/.test(s) ? '"' + s.replaceAll('"', '""') + '"' : s;
+  };
+  return '\ufeff' + [cols, ...list.map(t => cols.map(c => t[c]))].map(r => r.map(cell).join(',')).join('\r\n') + '\r\n';
 }

@@ -7,6 +7,9 @@ export const ERRORS = {
   network: '連不上網路，稍後會自動重試',
   busy: '後端忙碌中，稍後會自動重試',
   old: '後端還是舊版，請先更新 Apps Script',
+  action: '後端還是舊版，請先更新 Apps Script',
+  changed: '試算表剛才有變動，已重新載入，請再改一次',
+  pending: '還有未同步的資料，請先等同步完成',
   reply: '後端回應異常，請檢查網址或部署設定',
 };
 
@@ -60,10 +63,24 @@ async function once() {
     const results = [...out.results, ...(out.monthResults || []).map(r => ({ ...r, id: 'm:' + r.id }))];
     await DB.ack(batch, results);
     if (!out.monthResults) { if (out.data) await DB.applyPull(out.data, ''); throw new Error('old'); }
+    if (out.status) await DB.set('status', out.status);
     const stale = results.some(r => r.status === 'stale');
     if (out.data) await DB.applyPull(out.data, out.hash);
     else if (stale) await DB.set('hash', '');
     if (waiting.length <= BATCH && !(stale && !out.data)) break;
   }
   await DB.set('lastSync', Date.now());
+}
+
+/** 修改類別、付款方式、旅程、固定收支。需要連線；先把手機上的資料送完再改。 */
+export async function saveTable(table, base, rows, rename) {
+  const cfg = await DB.get('cfg');
+  if ((await DB.pending()).length) await sync();
+  if ((await DB.pending()).length) throw new Error('pending');
+  let out;
+  try { out = await post(cfg, { action: 'table', table, base, rows, rename }); } catch (e) {
+    if (e.message === 'changed') { await DB.set('hash', ''); await sync(); }
+    throw e;
+  }
+  await DB.applyPull(out.data, out.hash);
 }
