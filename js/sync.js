@@ -1,10 +1,12 @@
 import * as DB from './db.js';
 
 const BATCH = 100;
+const isMonth = r => r.id.startsWith('m:');
 export const ERRORS = {
   auth: '金鑰不正確，請到「更多」重新輸入',
   network: '連不上網路，稍後會自動重試',
   busy: '後端忙碌中，稍後會自動重試',
+  old: '後端還是舊版，請先更新 Apps Script',
   reply: '後端回應異常，請檢查網址或部署設定',
 };
 
@@ -51,9 +53,14 @@ async function once() {
     const waiting = (await DB.pending()).filter(r => !tried.has(r.id));
     const batch = waiting.slice(0, BATCH);
     batch.forEach(r => tried.add(r.id));
-    const out = await post(cfg, { action: 'sync', changes: batch.map(r => r.d), hash: await DB.get('hash') || '' });
-    await DB.ack(batch, out.results);
-    const stale = out.results.some(r => r.status === 'stale');
+    const out = await post(cfg, {
+      action: 'sync', hash: await DB.get('hash') || '',
+      changes: batch.filter(r => !isMonth(r)).map(r => r.d), months: batch.filter(isMonth).map(r => r.d),
+    });
+    const results = [...out.results, ...(out.monthResults || []).map(r => ({ ...r, id: 'm:' + r.id }))];
+    await DB.ack(batch, results);
+    if (!out.monthResults) { if (out.data) await DB.applyPull(out.data, ''); throw new Error('old'); }
+    const stale = results.some(r => r.status === 'stale');
     if (out.data) await DB.applyPull(out.data, out.hash);
     else if (stale) await DB.set('hash', '');
     if (waiting.length <= BATCH && !(stale && !out.data)) break;

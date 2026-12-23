@@ -98,3 +98,57 @@ export function uuid() {
   const h = [...b].map(x => x.toString(16).padStart(2, '0')).join('');
   return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join('-');
 }
+
+/* ---------- 公帳月結與統計 ---------- */
+
+const total = (list, fn) => list.reduce((s, t) => s + fn(t), 0);
+
+/** 這一筆讓「對方應轉」增加多少：對方的負擔，減掉對方已經付的。 */
+export function dueOf(t) {
+  return t['帳本'] !== '公帳' ? 0 : partnerShare(t) - (t['付款人'] === '我' ? 0 : t['總額']);
+}
+/** 公帳月結。list 是該結算月份的公帳；due 正數表示對方轉給我。 */
+export function settle(list, adjust = 0) {
+  const all = total(list, t => t['總額']);
+  const paid = total(list.filter(t => t['付款人'] !== '我'), t => t['總額']);
+  const burden = total(list, partnerShare);
+  return { all, paid, mine: all - paid, burden, adjust, due: round(burden - paid + adjust) };
+}
+export const inMonth = (list, month) => list.filter(t => t['帳本'] === '公帳' && t['結算月份'] === month);
+
+/** 我真正負擔的花費，以及它在私帳統計裡屬於哪一行。 */
+export const mineOf = t => t['帳本'] === '公帳' ? myShare(t) : t['總額'];
+export const SHARED_LINE = '家庭公支出';
+export const lineOf = t => t['帳本'] === '公帳' && t['大類'] !== '旅遊' ? SHARED_LINE : t['大類'];
+
+/** 依 key 分組加總，金額大的在前。 */
+export function group(list, key, amount) {
+  const m = new Map();
+  for (const t of list) m.set(key(t), (m.get(key(t)) || 0) + amount(t));
+  return [...m].map(([name, sum]) => ({ name, sum })).sort((a, b) => b.sum - a.sum);
+}
+
+/** 某個已結月份之後，第一個還沒結的月份。 */
+export function nextOpen(month, isSettled) {
+  let m = month;
+  do m = shift(m + '-01', 'month', 1).slice(0, 7); while (isSettled(m));
+  return m;
+}
+
+/**
+ * 新增、修改、刪除會不會碰到已結月份。old／now 沒有就給 null。
+ * 新的一筆落在已結月份：改算到之後第一個未結月份。
+ * 已結的一筆被修改：它留在原月份，差額 adjust 放進 target 月份的調整金額。
+ * 不需要處理時回傳 null。
+ */
+export function lockedChange(old, now, isSettled) {
+  const at = t => t && t['帳本'] === '公帳' && isSettled(t['結算月份']) ? t['結算月份'] : '';
+  const from = at(old);
+  let to = at(now), month = now?.['帳本'] === '公帳' ? now['結算月份'] : '';
+  if (from && to) month = to = from;
+  else if (to) { month = nextOpen(to, isSettled); }
+  const adjust = from ? (to ? dueOf(now) : 0) - dueOf(old) : 0;
+  const locked = from || to;
+  if (!locked || from && to && !adjust) return month && month !== now?.['結算月份'] ? { month, adjust: 0, silent: true } : null;
+  return { locked, month, adjust, target: from ? nextOpen(from, isSettled) : month };
+}
