@@ -149,7 +149,7 @@ export function setupManage(app) {
   function collect() {
     const d = draft, get = (id, k, f = x => x) => { if ($('#m-' + id)) d[k] = f(val(id)); };
     get('name', '名稱'); get('type', '類型'); get('amount', '金額'); get('book', '帳本'); get('payer', '付款人'); get('pay', '付款方式');
-    if ($('#m-cat')) [d['大類'], d['子類']] = JSON.parse(val('cat') || '["",""]');
+    get('big', '大類'); get('sub', '子類');
     get('ratio', '我的比例', x => number(x) / 100); get('cycle', '週期');
     if ($('#m-month')) d['日期'] = `${val('month')}-${val('day').padStart(2, '0')}`; else get('day', '日期');
     get('from', '開始日'); get('to', '結束日'); get('count', '總期數', x => number(x || '0')); get('mode', '模式'); get('on', '啟用', Boolean);
@@ -157,13 +157,15 @@ export function setupManage(app) {
   function paintRule() {
     const d = draft, inc = d['類型'] === '收入', shared = !inc && d['帳本'] === '公帳', yearly = d['週期'] === '每年';
     const top = $('.sheet')?.scrollTop || 0, two = n => String(n).padStart(2, '0');
-    const list = cats().filter(c => c['類型'] === d['類型'] && (c['啟用'] || c['大類'] === d['大類'] && c['子類'] === d['子類'])).filter((c, _, a) => c['子類'] || !a.some(x => x['大類'] === c['大類'] && x['子類']));
+    const usable = cats().filter(c => c['類型'] === d['類型'] && (c['啟用'] || c['大類'] === d['大類'] && c['子類'] === d['子類']));
+    const bigNames = [...new Set(usable.map(c => c['大類']))], subs = usable.filter(c => c['大類'] === d['大類'] && c['子類']).map(c => c['子類']);
     const range = (a, b, f) => Array.from({ length: b - a + 1 }, (_, i) => f(a + i));
     if (yearly && !d['日期'].includes('-')) d['日期'] = `${d['開始日'].slice(5, 7)}-${two(d['日期'])}`;
     if (!yearly && d['日期'].includes('-')) d['日期'] = String(+d['日期'].slice(3));
     open(before ? '修改固定收支' : '新增固定收支', `${field('名稱', 'name', d['名稱'], 'maxlength="100"')}
       <div class="two">${select('類型', 'type', ['支出', '收入'], d['類型'], 'data-rule')}${field('金額（台幣）', 'amount', d['金額'], 'inputmode="numeric"')}</div>
-      <label class="field"><span>類別</span><select id="m-cat">${options(list.map(c => [JSON.stringify([c['大類'], c['子類']]), c['大類'] + (c['子類'] ? '＞' + c['子類'] : '')]), JSON.stringify([d['大類'], d['子類']]), '請選擇')}</select></label>
+      <div class="${subs.length ? 'two' : ''}"><label class="field"><span>大類</span><select id="m-big" data-rule>${options(bigNames, d['大類'], '請選擇')}</select></label>
+      ${subs.length ? `<label class="field"><span>子類</span><select id="m-sub">${options(subs, d['子類'], '請選擇')}</select></label>` : ''}</div>
       ${inc ? '' : `<div class="two">${select('帳本', 'book', ['私帳', '公帳'], d['帳本'], 'data-rule')}${shared ? select('付款人', 'payer', ['我', partner()], d['付款人'], 'data-rule') : ''}</div>`}
       <div class="two"><label class="field"><span>${inc ? '入帳方式' : '付款方式'}</span><select id="m-pay">${options([...new Set([...pays().filter(p => p['啟用']).map(p => p['名稱']), d['付款方式']].filter(Boolean))], d['付款方式'], '不記付款方式')}</select></label>
       ${shared ? field('我的分攤（%）', 'ratio', +(d['我的比例'] * 100).toFixed(4), 'inputmode="decimal"') : ''}</div>
@@ -171,15 +173,21 @@ export function setupManage(app) {
       ${select('日', 'day', range(1, 31, n => [String(n), n + ' 日']), String(+(yearly ? d['日期'].slice(3) : d['日期'])))}</div><p class="mute small" style="margin-top:4px">遇到較短的月份，會改用當月最後一天。</p>
       <div class="two">${field('開始日', 'from', d['開始日'], 'type="date"')}${field('結束日（可空白）', 'to', d['結束日'], 'type="date"')}</div>
       <div class="two">${field('總期數（可空白）', 'count', d['總期數'] || '', 'inputmode="numeric"')}${select('模式', 'mode', ['自動入帳', '到期確認'], d['模式'])}</div>
-      ${before ? select('狀態', 'on', ONOFF, d['啟用'] ? '1' : '') : ''}${save}${before && !made(before) ? remove : ''}`, { save: saveRule, remove: () => write('固定收支', rows => rows.filter(x => x.id !== before.id), { done: '已刪除' }) });
+      ${before ? select('狀態', 'on', ONOFF, d['啟用'] ? '1' : '') : ''}${save}${before ? remove : ''}`, { save: saveRule, ask: askRule, remove: removeRule });
     $('.sheet').scrollTop = top;
+  }
+  const askRule = () => ['刪除固定收支？', `「${before['名稱']}」之後不會再產生${made(before) ? '。已經入帳的交易會保留' : ''}。刪除後不能復原。`];
+  function removeRule() {
+    const id = before.id;
+    return write('固定收支', rows => rows.filter(x => x.id !== id), { done: '已刪除' });
   }
   async function saveRule() {
     collect();
     const d = { ...draft, '金額': number(draft['金額']) };
     if (!d['名稱']) return say('請填名稱');
     if (!d['金額'] || d['金額'] % 1) return say('請填整數金額');
-    if (!d['大類']) return say('請選類別');
+    if (!d['大類']) return say('請選大類');
+    if ($('#m-sub') && !d['子類'] && !(before && before['大類'] === d['大類'] && !before['子類'])) return say('請選子類');
     if (!d['開始日']) return say('請選開始日');
     if (d['結束日'] && d['結束日'] < d['開始日']) return say('結束日不能早於開始日');
     if (!(d['總期數'] >= 0) || d['總期數'] % 1) return say('總期數要是整數');
@@ -199,7 +207,7 @@ export function setupManage(app) {
     const row = Object.fromEntries(['id', '名稱', '類型', '金額', '帳本', '付款人', '大類', '子類', '付款方式', '我的比例', '週期', '日期', '開始日', '結束日', '總期數', '模式', '啟用'].map(k => [k, d[k]]));
     return write('固定收支', rows => before ? rows.map(x => x.id === row.id ? row : x) : [...rows, row]);
   }
-  document.addEventListener('change', e => { if (e.target.matches('[data-rule]')) { collect(); if (e.target.id === 'm-payer') draft['付款方式'] = draft['付款人'] === '我' ? pays().find(p => p['啟用'])?.['名稱'] || '' : ''; if (e.target.id === 'm-type') draft['大類'] = draft['子類'] = ''; if (e.target.id === 'm-book' && draft['我的比例'] === 1) draft['我的比例'] = 0.5; paintRule(); } });
+  document.addEventListener('change', e => { if (e.target.matches('[data-rule]')) { collect(); if (e.target.id === 'm-payer') draft['付款方式'] = draft['付款人'] === '我' ? pays().find(p => p['啟用'])?.['名稱'] || '' : ''; if (e.target.id === 'm-type') draft['大類'] = draft['子類'] = ''; if (e.target.id === 'm-big') draft['子類'] = ''; if (e.target.id === 'm-book' && draft['我的比例'] === 1) draft['我的比例'] = 0.5; paintRule(); } });
 
   /* ---------- 信用卡核對與匯出 ---------- */
   const rec = { pay: '', from: C.today().slice(0, 8) + '01', to: C.today() };
@@ -231,7 +239,7 @@ export function setupManage(app) {
   const step = v => v.split(',').map(Number);
   const act = {
     msave: () => current.save(),
-    mdelete: async () => { if (await confirmBox('確定刪除？', '只有沒被用過的項目才能刪除；用過的請改成停用。', '刪除')) await current.remove(); },
+    mdelete: async () => { if (await confirmBox(...(current.ask?.() || ['確定刪除？', '只有沒被用過的項目才能刪除；用過的請改成停用。']), '刪除')) await current.remove(); },
     trips: () => openDrill({ title: '旅程', view: tripsPage, button: ['tripnew', '新增'] }),
     trip: v => act.tripopen(tripList()[v]['名稱']),
     tripopen: name => { const d = { title: name, trip: name, view: () => tripPage(d.trip), button: ['tripedit', '修改'] }; openDrill(d); },
