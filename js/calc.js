@@ -195,3 +195,8 @@ export function csv(cols, list) {
   };
   return '\ufeff' + [cols, ...list.map(t => cols.map(c => t[c]))].map(r => r.map(cell).join(',')).join('\r\n') + '\r\n';
 }
+
+/** 排序：order 是「項目 → 排序」，只改排序欄，不在 order 裡的維持原樣。 */
+const orderKey = r => JSON.stringify([r['類型'], r['大類'], r['子類'], r['名稱']]);
+export const orderOf = rows => new Map(rows.map(r => [orderKey(r), r['排序']]));
+export const withOrder = (rows, order) => rows.map(r => order.has(orderKey(r)) ? { ...r, '排序': order.get(orderKey(r)) } : r);

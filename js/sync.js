@@ -37,13 +37,13 @@ export async function post(cfg, body) {
   return out;
 }
 
-let running = null, again = false;
+let running = null, again = false, saving = null;
 
 /** 送出未同步資料並取回最新內容。同時間只跑一個；執行中再呼叫會在結束後補跑一次。 */
 export function sync() {
   if (running) { again = true; return running; }
   running = (async () => {
-    try { do { again = false; await once(); } while (again); } finally { running = null; }
+    try { do { again = false; await saving?.catch(() => {}); await once(); } while (again); } finally { running = null; }
   })();
   return running;
 }
@@ -80,10 +80,14 @@ export async function saveTable(table, base, rows, rename) {
   const cfg = await DB.get('cfg');
   if ((await DB.pending()).length) await sync();
   if ((await DB.pending()).length) throw new Error('pending');
-  let out;
-  try { out = await post(cfg, { action: 'table', table, base, rows, rename, parts: (await known()).parts }); } catch (e) {
+  while (running) await running.catch(() => {}); // 和同步輪流，較舊的內容才不會蓋掉剛存好的
+  saving = (async () => {
+    const out = await post(cfg, { action: 'table', table, base, rows, rename, parts: (await known()).parts });
+    await DB.applyPull(out.data, out.hash);
+  })();
+  try { await saving; } catch (e) {
+    saving = null;
     if (e.message === 'changed') { await DB.set('hash', ''); await sync(); }
     throw e;
-  }
-  await DB.applyPull(out.data, out.hash);
+  } finally { saving = null; }
 }

@@ -4,7 +4,7 @@ import { sync, post, validUrl, ERRORS } from './sync.js';
 import { icon } from './icons.js';
 import { setupManage } from './manage.js';
 
-const VERSION = '1.5.0'; // 與 sw.js 相同
+const VERSION = '1.5.1'; // 與 sw.js 相同
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const money = n => C.round(n).toLocaleString('en-US').replace('-', '−');
@@ -13,7 +13,7 @@ const EMPTY_FILTER = { book: '', payer: '', big: '', trip: '', pay: '', from: ''
 const S = {
   cfg: null, meta: null, tx: [], recs: [], last: {}, lastSync: 0, skipped: 0,
   tab: 'list', mode: 'month', date: C.today(), q: '', filter: { ...EMPTY_FILTER }, filterOpen: false, limit: 300,
-  months: {}, month: C.today().slice(0, 7), statBy: 'mine', statMode: 'month', drill: [],
+  order: {}, months: {}, month: C.today().slice(0, 7), statBy: 'mine', statMode: 'month', drill: [],
   form: null, busy: false, error: '', detail: '', update: false,
 };
 
@@ -22,6 +22,7 @@ const S = {
 async function reload() {
   const [recs, meta, lastSync, skipped, gone, status] = await Promise.all([DB.all(), ...['meta', 'lastSync', 'skipped', 'gone', 'status'].map(DB.get)]);
   Object.assign(S, { recs, meta, lastSync, skipped, status: status || {}, known: new Set([...recs.map(x => x.id), ...(gone || [])]), months: {}, tx: [] });
+  for (const [k, order] of Object.entries(S.order)) if (S.meta?.[k]) S.meta[k] = C.withOrder(S.meta[k], order); // 還沒存完的排序先照畫面上的
   for (const { id, d } of recs) {
     if (id.startsWith('m:')) S.months[d['結算月份']] = d;
     else if (!d['已刪除']) S.tx.push(d);
@@ -795,7 +796,7 @@ document.addEventListener('keydown', e => {
 
 let hiddenOn = C.today();
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') { hiddenOn = C.today(); return; }
+  if (document.visibilityState === 'hidden') { act.flushorder(); hiddenOn = C.today(); return; }
   if (S.date === hiddenOn && hiddenOn !== C.today()) S.date = C.today(); // 隔天回到 app 時跳到今天
   if (S.form && !S.form.more && hiddenOn !== C.today()) paintEntry(); // 「今天」要改顯示成日期
   runSync();

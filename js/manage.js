@@ -1,4 +1,5 @@
 // 「更多」裡的管理頁：旅程、固定收支、類別、付款方式、信用卡核對、匯出。
+import * as DB from './db.js';
 import { saveTable, ERRORS } from './sync.js';
 import { icon, CHOICES } from './icons.js';
 
@@ -22,6 +23,7 @@ export function setupManage(app) {
     const btn = $('[data-a=msave]');
     if (btn) { btn.disabled = true; btn.textContent = '儲存中⋯'; }
     try {
+      await flushOrder();
       const base = S.meta[table] || [];
       await saveTable(table, base, change(structuredClone(base)), rename);
       await reload(); ok?.(); closeLayer(); render(); toast(done);
@@ -31,6 +33,37 @@ export function setupManage(app) {
       if (btn) { btn.disabled = false; btn.textContent = '儲存'; }
       if (e.message === 'changed') await reload();
     } finally { busy = false; }
+  }
+  let timer, flushing = null;
+  const repaint = () => { if ($('#drill') && S.drill.length && !S.form && !$('#drill input:focus')) paintDrill(); };
+  /** 排序先在畫面上移動，停手後才在背景存檔；連按幾下只存一次。 */
+  function reorder(table, change) {
+    if (busy) return;
+    S.order[table] = C.orderOf(change(S.meta[table]));
+    S.meta[table] = C.withOrder(S.meta[table], S.order[table]);
+    repaint();
+    clearTimeout(timer); timer = setTimeout(flushOrder, 700);
+  }
+  function flushOrder() {
+    clearTimeout(timer);
+    if (flushing || !Object.keys(S.order).length) return flushing;
+    flushing = (async () => {
+      let text = '順序已儲存';
+      try {
+        for (let table; (table = Object.keys(S.order)[0]);) {
+          const order = S.order[table];
+          const send = async () => { const base = (await DB.get('meta'))[table]; await saveTable(table, base, C.withOrder(base, order)); };
+          try { await send(); } catch (e) { if (e.message !== 'changed') throw e; await send(); } // 試算表剛改過：已重新載入，再存一次
+          if (S.order[table] === order) delete S.order[table]; // 存檔途中又移動過，就再存一次
+        }
+      } catch (e) {
+        S.order = {};
+        text = `順序沒有存成功，已回到原本的順序。${e.message === 'network' ? '請確認網路後再試' : ERRORS[e.message] || e.detail || e.message}`;
+      }
+      flushing = null;
+      await reload(); render(); repaint(); toast(text);
+    })();
+    return flushing;
   }
   const open = (title, body, handlers) => { current = handlers; sheet(title, body); };
   const list = html => html ? `<div class="rows">${html}</div>` : '<div class="empty"><p>還沒有資料</p></div>';
@@ -249,16 +282,17 @@ export function setupManage(app) {
     pays: () => openDrill({ title: '付款方式', view: paysPage, button: ['paynew', '新增'] }),
     pay: v => editPay(pays()[v]),
     paynew: () => editPay(null),
-    paymove: v => { const [i, d] = step(v), a = move(pays(), i, d); return write('付款方式', rows => rows.map(r => ({ ...r, '排序': a.findIndex(x => x['名稱'] === r['名稱']) + 1 })), { done: '已移動' }); },
+    paymove: v => { const [i, d] = step(v), a = move(pays(), i, d); reorder('付款方式', rows => rows.map(r => ({ ...r, '排序': a.findIndex(x => x['名稱'] === r['名稱']) + 1 }))); },
+    flushorder: () => flushOrder(),
     cats: () => openDrill({ title: '類別', view: catsPage, button: ['bignew', '新增'] }),
     catkind: v => { kind = v; paintDrill(); },
     cat: v => { const big = bigs()[v]['大類'], d = { title: big, big, view: () => catPage(d.big) }; openDrill(d); },
-    catmove: v => { const [i, d] = step(v), other = cats().filter(c => c['類型'] !== kind); return write('類別', renumber([...move(bigs(), i, d).flatMap(b => b.subs), ...other]), { done: '已移動' }); },
+    catmove: v => { const [i, d] = step(v), other = cats().filter(c => c['類型'] !== kind); reorder('類別', renumber([...move(bigs(), i, d).flatMap(b => b.subs), ...other])); },
     bignew: () => editBig(''),
     bigedit: () => editBig(top().big),
     subcat: v => editSub(top().big, subsOf(top().big)[v]),
     subnew: () => editSub(top().big, null),
-    submove: v => { const [i, d] = step(v), subs = subsOf(top().big), a = cats(), x = a.findIndex(c => same(c, subs[i])), y = a.findIndex(c => same(c, subs[i + d])); [a[x], a[y]] = [a[y], a[x]]; return write('類別', renumber(a), { done: '已移動' }); },
+    submove: v => { const [i, d] = step(v), subs = subsOf(top().big), a = cats(), x = a.findIndex(c => same(c, subs[i])), y = a.findIndex(c => same(c, subs[i + d])); [a[x], a[y]] = [a[y], a[x]]; reorder('類別', renumber(a)); },
     rules: () => openDrill({ title: '固定收支', view: rulesPage, button: ['rulenew', '新增'] }),
     rule: v => editRule(rules()[v]),
     rulenew: () => editRule(null),
