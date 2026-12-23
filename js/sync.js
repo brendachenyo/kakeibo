@@ -1,0 +1,62 @@
+import * as DB from './db.js';
+
+const BATCH = 100;
+export const ERRORS = {
+  auth: '金鑰不正確，請到「更多」重新輸入',
+  network: '連不上網路，稍後會自動重試',
+  busy: '後端忙碌中，稍後會自動重試',
+  reply: '後端回應異常，請檢查網址或部署設定',
+};
+
+export function validUrl(u) {
+  if (/^https:\/\/script\.google\.com\/(a\/macros\/[^/]+|macros)\/s\/[\w-]+\/exec$/.test(u)) return true;
+  return ['localhost', '127.0.0.1'].includes(location.hostname) && u.startsWith(location.origin + '/');
+}
+
+export async function post(cfg, body) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 60000);
+  let res, text;
+  try {
+    // text/plain 可避免瀏覽器送出 Apps Script 不支援的預檢請求
+    res = await fetch(cfg.url, {
+      method: 'POST', credentials: 'omit', signal: stop.signal,
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ ...body, key: cfg.key }),
+    });
+    text = await res.text();
+  } catch { throw new Error('network'); } finally { clearTimeout(timer); }
+  let out;
+  try { out = JSON.parse(text); } catch { throw new Error('reply'); }
+  if (!out.ok) throw Object.assign(new Error(out.error || 'reply'), { detail: out.message });
+  return out;
+}
+
+let running = null, again = false;
+
+/** 送出未同步資料並取回最新內容。同時間只跑一個；執行中再呼叫會在結束後補跑一次。 */
+export function sync() {
+  if (running) { again = true; return running; }
+  running = (async () => {
+    try { do { again = false; await once(); } while (again); } finally { running = null; }
+  })();
+  return running;
+}
+
+async function once() {
+  const cfg = await DB.get('cfg');
+  if (!cfg) return;
+  const tried = new Set();
+  for (;;) {
+    const waiting = (await DB.pending()).filter(r => !tried.has(r.id));
+    const batch = waiting.slice(0, BATCH);
+    batch.forEach(r => tried.add(r.id));
+    const out = await post(cfg, { action: 'sync', changes: batch.map(r => r.d), hash: await DB.get('hash') || '' });
+    await DB.ack(batch, out.results);
+    const stale = out.results.some(r => r.status === 'stale');
+    if (out.data) await DB.applyPull(out.data, out.hash);
+    else if (stale) await DB.set('hash', '');
+    if (waiting.length <= BATCH && !(stale && !out.data)) break;
+  }
+  await DB.set('lastSync', Date.now());
+}
