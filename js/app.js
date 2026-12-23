@@ -4,7 +4,7 @@ import { sync, post, validUrl, ERRORS } from './sync.js';
 import { icon } from './icons.js';
 import { setupManage } from './manage.js';
 
-const VERSION = '1.4.0'; // 與 sw.js 相同
+const VERSION = '1.5.0'; // 與 sw.js 相同
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const money = n => C.round(n).toLocaleString('en-US').replace('-', '−');
@@ -158,7 +158,7 @@ function listView() {
   return `${dueView()}${seg('mode', [['day', '日'], ['month', '月'], ['year', '年'], ['all', '全部']], S.mode)}
     ${range ? `<div class="period"><span class="mute small" style="padding:12px 4px">${esc(f.from || '最早')} 到 ${esc(f.to || '最新')}</span></div>`
     : S.mode === 'all' ? '' : `<div class="period"><button data-a="move" data-v="-1" aria-label="上一期">${icon('left')}</button>
-      <button data-a="now" aria-label="回到今天">${periodLabel()}</button><button data-a="move" data-v="1" aria-label="下一期">${icon('right')}</button></div>`}
+      ${pickButton('list', periodLabel())}<button data-a="move" data-v="1" aria-label="下一期">${icon('right')}</button></div>`}
     <div class="search"><input id="q" type="search" enterkeyhint="search" placeholder="搜尋名稱、備註、類別、金額" aria-label="搜尋" value="${esc(S.q)}">
       <button class="icon-btn ${n ? 'on' : ''}" data-a="filter" aria-label="篩選" aria-expanded="${S.filterOpen}">${icon('filter')}</button></div>
     ${S.filterOpen ? `<div class="card"><div class="two">
@@ -229,7 +229,7 @@ function statsView() {
   S.names = groups.map(g => g.name);
   return `${seg('statby', [['mine', '我的花費'], ['all', '家庭全部']], S.statBy)}
     <div style="height:8px"></div>${seg('statmode', [['month', '月'], ['year', '年']], S.statMode)}
-    <div class="period"><button data-a="statmove" data-v="-1" aria-label="上一期">${icon('left')}</button><button data-a="now" aria-label="回到今天">${periodName()}</button><button data-a="statmove" data-v="1" aria-label="下一期">${icon('right')}</button></div>
+    <div class="period"><button data-a="statmove" data-v="-1" aria-label="上一期">${icon('left')}</button>${pickButton('stats', periodName())}<button data-a="statmove" data-v="1" aria-label="下一期">${icon('right')}</button></div>
     ${mine ? `<div class="totals"><button data-a="stat" data-v="income"><span class="mute small">收入</span><b class="num in">${money(income)}</b></button>
       <button data-a="stat" data-v="out"><span class="mute small">支出</span><b class="num">${money(spent)}</b></button>
       <button data-a="stat" data-v="net"><span class="mute small">結餘</span><b class="num ${income < spent ? 'bad' : ''}">${money(income - spent)}</b></button></div>
@@ -292,7 +292,7 @@ function sharedView() {
   const m = S.month, x = settlement(m), p = esc(partner());
   const line = (label, value, action, v = '') => `<${action ? `button data-a="${action}" data-v="${v}"` : 'div'} class="line"><span>${label}</span><b class="num">${value}</b></${action ? 'button' : 'div'}>`;
   const paidDate = x.row['轉帳日'], gap = Math.abs(x.due) - Math.abs(x.row['實際轉帳']);
-  return `<div class="period"><button data-a="month" data-v="-1" aria-label="上個月">${icon('left')}</button><button data-a="month" data-v="0" aria-label="回到這個月">${monthName(m)}</button><button data-a="month" data-v="1" aria-label="下個月">${icon('right')}</button></div>
+  return `<div class="period"><button data-a="month" data-v="-1" aria-label="上個月">${icon('left')}</button>${pickButton('shared', monthName(m))}<button data-a="month" data-v="1" aria-label="下個月">${icon('right')}</button></div>
     <div class="card due" style="margin-top:0"><p class="mute">${esc(direction(x.due))}<span class="tag">${x.done ? '已結' : '未結'}</span></p><b class="num">${money(Math.abs(x.due))}</b>
       ${x.done ? `<p class="small mute">${paidDate ? `實際轉帳 ${money(Math.abs(x.row['實際轉帳']))}，${esc(paidDate.replaceAll('-', '/'))}` : '還沒登記轉帳'}</p>${paidDate && gap ? `<p class="small bad">和應轉金額差 ${money(Math.abs(gap))}，不會自動帶到下個月。</p>` : ''}` : ''}</div>
     <div class="card" style="padding:4px 16px">${line('公帳合計', money(x.all), 'part', 'all')}${line('我付的', money(x.mine), 'part', 'mine')}${line(p + '先付的', money(x.paid), 'part', 'paid')}
@@ -317,6 +317,31 @@ function summaryText(m) {
 }
 const sheet = (title, body) => { $('#layer').innerHTML = `<div class="shade" data-a="close"><div class="sheet" data-a="noop"><div class="bar"><h2>${title}</h2><button data-a="close">取消</button></div>${body}<p id="s-msg" class="bad small" role="alert" style="margin-top:10px"></p></div></div>`; };
 const say = t => { $('#s-msg').textContent = t; };
+
+/* ---------- 選日期、月份、年份 ---------- */
+
+const pickButton = (from, text) => `<button data-a="pick" data-v="${from}" aria-label="${text}，點一下可以選擇" style="gap:4px;padding:0 12px">${text}${icon('chev', 16)}</button>`;
+function paintPick() {
+  const { unit, view, date, now } = S.pick, y = Number(date.slice(0, 4)), ym = date.slice(0, 7), today = C.today(), size = PERIOD[view];
+  const cell = (v, text, more = '') => `<button data-a="pickset" data-v="${v}" class="${v === now.slice(0, size) ? 'on' : ''} ${v === today.slice(0, size) ? 'now' : ''} ${more}" ${v === now.slice(0, size) ? 'aria-current="date"' : ''}>${text}</button>`;
+  let cells;
+  if (view === 'day') {
+    const used = new Set(S.tx.filter(t => t['日期'].startsWith(ym)).map(t => t['日期']));
+    const days = Number(C.shift(C.shift(ym + '-01', 'month', 1), 'day', -1).slice(8));
+    cells = [...'日一二三四五六'].map(d => `<span class="mute small">${d}</span>`).join('') + '<span></span>'.repeat(new Date(ym + '-01T00:00:00Z').getUTCDay())
+      + Array.from({ length: days }, (_, i) => { const v = `${ym}-${String(i + 1).padStart(2, '0')}`; return cell(v, i + 1, used.has(v) ? 'used' : ''); }).join('');
+  } else if (view === 'month') cells = Array.from({ length: 12 }, (_, i) => cell(`${date.slice(0, 4)}-${String(i + 1).padStart(2, '0')}`, `${i + 1} 月`)).join('');
+  else {
+    const years = [Number(today.slice(0, 4)), Number(now.slice(0, 4)), ...S.tx.map(t => Number(t['日期'].slice(0, 4)))].filter(Boolean);
+    const last = years.reduce((a, b) => Math.max(a, b)), first = years.reduce((a, b) => Math.min(a, b));
+    cells = Array.from({ length: last - first + 1 }, (_, i) => cell(String(last - i), `${last - i} 年`)).join('');
+  }
+  const arrow = (v, i, t) => `<button data-a="pickmove" data-v="${v}" aria-label="${t}">${icon(i)}</button>`, step = view === 'day' ? '月' : '年';
+  sheet({ day: '選擇日期', month: '選擇月份', year: '選擇年份' }[view], `${view === 'year' ? '' : `<div class="period">${arrow(-1, 'left', '上一' + step)}
+      <button data-a="pickview" data-v="${view === 'day' ? 'month' : 'year'}" style="gap:4px;padding:0 12px">${view === 'day' ? monthName(ym) : y + ' 年'}${icon('chev', 16)}</button>${arrow(1, 'right', '下一' + step)}</div>`}
+    <div class="cal ${view}">${cells}</div>${view === 'day' ? '<p class="mute small" style="margin-top:8px;text-align:center">日期下方有圓點，表示那天有記帳</p>' : ''}
+    <button class="btn alt" data-a="pickset" data-v="${today.slice(0, PERIOD[unit])}">${{ day: '回到今天', month: '回到這個月', year: '回到今年' }[unit]}</button>`);
+}
 
 function settleSheet() {
   const x = settlement(S.month), blank = x.done && !x.row['轉帳日'];
@@ -594,7 +619,24 @@ const act = {
   refresh: () => location.reload(),
   mode: v => { S.mode = v; S.limit = 300; render(); },
   move: v => { S.date = C.shift(S.date, S.mode, Number(v)); S.limit = 300; render(); },
-  now: () => { S.date = C.today(); render(); },
+  pick: v => {
+    const date = v === 'shared' ? S.month + '-01' : S.date, unit = v === 'shared' ? 'month' : v === 'stats' ? S.statMode : S.mode;
+    S.pick = { from: v, unit, view: unit, date, now: date }; paintPick();
+  },
+  pickview: v => { S.pick.view = v; paintPick(); },
+  pickmove: v => { S.pick.date = C.shift(S.pick.date, S.pick.view === 'day' ? 'month' : 'year', Number(v)); paintPick(); },
+  pickset: v => {
+    const p = S.pick;
+    if (v.length < PERIOD[p.unit]) { // 選了年或月，再往下選
+      p.date = `${v}${p.date.slice(v.length, 7)}-01`; p.view = v.length === 4 ? 'month' : 'day'; return paintPick();
+    }
+    if (p.from === 'shared') S.month = v.slice(0, 7);
+    else { // 只選月或年時保留原本的日，較短的月份用最後一天
+      const months = (Number(v.slice(0, 4)) - Number(S.date.slice(0, 4))) * 12 + (v.length > 4 ? Number(v.slice(5, 7)) - Number(S.date.slice(5, 7)) : 0);
+      S.date = v.length === 10 ? v : C.shift(S.date, 'month', months);
+    }
+    S.limit = 300; closeLayer(); render();
+  },
   filter: () => { S.filterOpen = !S.filterOpen; render(); },
   clear: () => { S.filter = { ...EMPTY_FILTER }; S.q = ''; render(); },
   limit: () => { S.limit += 300; $('#result').innerHTML = resultView(); },
@@ -683,7 +725,7 @@ const act = {
     openDrill({ title: name || '無子類', when: d.when, mine: d.mine, by: d.by === '子類' ? '' : name === C.SHARED_LINE ? '大類' : '子類', pick: () => d.pick().filter(t => key(t) === name) });
   },
   back: () => { S.drill.pop(); closeLayer(); },
-  month: v => { S.month = v === '0' ? C.today().slice(0, 7) : C.shift(S.month + '-01', 'month', Number(v)).slice(0, 7); render(); },
+  month: v => { S.month = C.shift(S.month + '-01', 'month', Number(v)).slice(0, 7); render(); },
   part: v => {
     const m = S.month;
     openDrill({ title: { all: '公帳合計', mine: '我付的', paid: partner() + '先付的' }[v], when: monthName(m), by: '大類', pick: () => C.inMonth(S.tx, m).filter(t => v === 'all' || (t['付款人'] === '我') === (v === 'mine')) });
