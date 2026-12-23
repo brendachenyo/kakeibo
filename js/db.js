@@ -56,25 +56,28 @@ export const ack = (sent, results) => run('tx', 'readwrite', async t => {
   }
 });
 
-/** 用試算表的內容更新本機；未同步的資料一律保留。 */
+/** 用試算表的內容更新本機；未同步的資料一律保留。data.changed 有值時，只換掉那些月份。 */
 export const applyPull = (data, hash) => run(['tx', 'kv'], 'readwrite', async t => {
   const s = t.objectStore('tx');
   const local = new Map((await ask(s.getAll())).map(r => [r.id, r]));
-  const put = async (id, d) => {
+  const changed = data.changed && new Set(data.changed);
+  // 不逐筆等待，一萬多筆才不會太慢；任何一筆失敗，整個交易都會取消
+  const put = (id, d) => {
     const mine = local.get(id);
     local.delete(id);
-    if (!mine?.p) await ask(s.put({ id, d, p: 0, seq: mine?.seq || 0, err: '' }));
+    if (!mine?.p) s.put({ id, d, p: 0, seq: mine?.seq || 0, err: '' });
   };
   for (const row of data.rows) {
     const d = Object.fromEntries(data.cols.map((c, i) => [c, row[i]]));
-    await put(d.id, d);
+    put(d.id, d);
   }
-  for (const m of data.months || []) await put('m:' + m['結算月份'], m);
-  for (const r of local.values()) if (!r.p) await ask(s.delete(r.id));
+  for (const m of data.months || []) put('m:' + m['結算月份'], m);
+  for (const r of local.values()) if (!r.p && (!changed || r.id.startsWith('m:') || changed.has(r.d['日期'].slice(0, 7)))) s.delete(r.id);
   const kv = t.objectStore('kv');
-  await ask(kv.put(data.meta, 'meta'));
-  await ask(kv.put(data.skipped, 'skipped'));
-  await ask(kv.put(data.gone || [], 'gone'));
+  kv.put(data.meta, 'meta');
+  kv.put(data.skipped, 'skipped');
+  kv.put(data.gone || [], 'gone');
+  kv.put(data.parts || {}, 'parts');
   await ask(kv.put(hash, 'hash'));
 });
 

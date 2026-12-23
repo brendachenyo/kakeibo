@@ -4,7 +4,7 @@ import { sync, post, validUrl, ERRORS } from './sync.js';
 import { icon } from './icons.js';
 import { setupManage } from './manage.js';
 
-const VERSION = '1.2.0'; // 與 sw.js 相同
+const VERSION = '1.3.0'; // 與 sw.js 相同
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const money = n => C.round(n).toLocaleString('en-US').replace('-', '−');

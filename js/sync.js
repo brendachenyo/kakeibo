@@ -48,6 +48,9 @@ export function sync() {
   return running;
 }
 
+/** 手機目前的內容雜湊；parts 是各月份的雜湊，後端只回傳不同的月份。 */
+const known = async () => { const hash = await DB.get('hash') || ''; return { hash, parts: hash && await DB.get('parts') || {} }; };
+
 async function once() {
   const cfg = await DB.get('cfg');
   if (!cfg) return;
@@ -57,7 +60,7 @@ async function once() {
     const batch = waiting.slice(0, BATCH);
     batch.forEach(r => tried.add(r.id));
     const out = await post(cfg, {
-      action: 'sync', hash: await DB.get('hash') || '',
+      action: 'sync', ...await known(),
       changes: batch.filter(r => !isMonth(r)).map(r => r.d), months: batch.filter(isMonth).map(r => r.d),
     });
     const results = [...out.results, ...(out.monthResults || []).map(r => ({ ...r, id: 'm:' + r.id }))];
@@ -78,7 +81,7 @@ export async function saveTable(table, base, rows, rename) {
   if ((await DB.pending()).length) await sync();
   if ((await DB.pending()).length) throw new Error('pending');
   let out;
-  try { out = await post(cfg, { action: 'table', table, base, rows, rename }); } catch (e) {
+  try { out = await post(cfg, { action: 'table', table, base, rows, rename, parts: (await known()).parts }); } catch (e) {
     if (e.message === 'changed') { await DB.set('hash', ''); await sync(); }
     throw e;
   }
