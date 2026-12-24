@@ -257,10 +257,10 @@ export function inboxTx(row, { cats, pays, trips, partner }) {
 
 const days = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 86400000;
 const word = s => s.normalize('NFKC').toLowerCase();
-/** 帳單上的卡片對應到 app 的付款方式；分不出是哪一張就回傳空白，讓使用者自己選。 */
+/** 帳單上的卡片對應到 app 的付款方式。帳單只寫銀行時，用該銀行排序最前面的；寫了卡名卻對不上就回傳空白，讓使用者自己選。pays 要先依排序排好。 */
 export function billPay(bill, pays) {
   const list = pays.filter(p => p['啟用'] && p['名稱'].startsWith(bill.bank)).map(p => p['名稱']);
-  if (list.length < 2) return list[0] || '';
+  if (list.length < 2 || !bill.card || bill.card === bill.bank) return list[0] || '';
   const card = word(bill.card), hit = list.filter(n => word(n.slice(bill.bank.length)).split(/\s+/).filter(Boolean).every(w => card.includes(w)));
   return hit.length === 1 ? hit[0] : '';
 }
