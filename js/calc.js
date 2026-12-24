@@ -218,6 +218,82 @@ export function dueList(rules, known, date) {
     .filter(x => !known.has(x.id)).sort((a, b) => a.date < b.date ? -1 : 1);
 }
 
+/* ---------- 收件匣（其他 AI 記的帳）與帳單對帳 ---------- */
+
+/** 把收件匣的一列轉成交易。problems 是要先修改的地方；有問題的欄位留空或用安全的預設值。 */
+export function inboxTx(row, { cats, pays, trips, partner }) {
+  const problems = [], s = k => String(row[k] ?? '').trim();
+  const m = s('日期').match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  let date = m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : '';
+  if (date && (isNaN(Date.parse(date + 'T00:00:00Z')) || new Date(date + 'T00:00:00Z').toISOString().slice(0, 10) !== date)) date = '';
+  if (!date) problems.push('日期不正確');
+  const raw = s('金額').replace(/[,，\s]|NT\$|\$|元/g, '').replace('−', '-');
+  const amount = /^-?\d+(\.\d+)?$/.test(raw) ? round(Number(raw)) : 0;
+  if (!amount) problems.push(raw && raw !== '0' ? `金額「${s('金額')}」看不懂` : '沒有金額');
+  const on = cats.filter(c => c['啟用']), big = s('大類'), sub = s('子類');
+  const same = on.filter(c => c['大類'] === big), hit = same.find(c => c['子類'] === sub);
+  const type = (hit || same[0])?.['類型'] || '支出';
+  if (!same.length) problems.push(big ? `沒有「${big}」這個類別` : '沒有類別');
+  else if (!hit) problems.push(sub ? `「${big}」沒有「${sub}」這個子類` : '沒有子類');
+  const income = type === '收入', book = income ? '私帳' : s('帳本'), who = income ? '我' : s('付款人');
+  if (!['公帳', '私帳'].includes(book)) problems.push('沒有寫公帳或私帳');
+  if (!['我', partner].includes(who)) problems.push('付款人不正確');
+  if (book === '私帳' && who === partner) problems.push(`${partner}付的不會是私帳`);
+  if (big === ADVANCE && book === '公帳') problems.push('代墊要記私帳');
+  if (big === ADVANCE && sub === REPAY && amount > 0) problems.push('還款要記負數');
+  const mine = who !== partner, pay = s('付款方式'), known = pays.some(p => p['啟用'] && p['名稱'] === pay);
+  if (mine && pay && !known) problems.push(`沒有「${pay}」這個付款方式`);
+  const trip = s('旅程'), okTrip = trips.some(t => t['名稱'] === trip);
+  if (trip && !income && !okTrip) problems.push(`沒有「${trip}」這個旅程`);
+  const day = date || today();
+  const t = complete({
+    id: row['編號'], '日期': day, '類型': type, '帳本': book === '公帳' ? '公帳' : '私帳', '付款人': mine ? '我' : partner,
+    '大類': same.length ? big : '', '子類': hit ? sub : '', '旅程': !income && okTrip ? trip : '', '名稱': s('名稱').slice(0, 200),
+    '幣別': 'TWD', '原幣金額': amount, '匯率': 1, '海外手續費': 0, '我的比例': 0.5, '付款方式': mine && known ? pay : '',
+    '結算月份': day.slice(0, 7), '固定規則 id': '', '備註': s('備註').slice(0, 1000), '建立時間': '', '更新時間': '', '已刪除': false,
+  });
+  return { t, problems };
+}
+
+const days = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 86400000;
+const word = s => s.normalize('NFKC').toLowerCase();
+/** 帳單上的卡片對應到 app 的付款方式；分不出是哪一張就回傳空白，讓使用者自己選。 */
+export function billPay(bill, pays) {
+  const list = pays.filter(p => p['啟用'] && p['名稱'].startsWith(bill.bank)).map(p => p['名稱']);
+  if (list.length < 2) return list[0] || '';
+  const card = word(bill.card), hit = list.filter(n => word(n.slice(bill.bank.length)).split(/\s+/).filter(Boolean).every(w => card.includes(w)));
+  return hit.length === 1 ? hit[0] : '';
+}
+const FEE = /手續費|國外交易服務/;
+/** 銀行自己加的小項目：海外手續費與刷卡回饋。通常不會單獨記帳，對帳頁收在一起。 */
+export const isBankItem = r => { const n = r.name.normalize('NFKC'); return /國外交易/.test(n) && /服務|手續/.test(n) || r.amount < 0 && /回饋/.test(n); };
+/**
+ * 每筆帳單各找一筆金額相同、日期相近的帳，一筆帳只能對一次。回傳「帳單 key → 交易 id」。
+ * 先配日期最近、銀行相同的。美元帳的匯率是估的，差 3% 以內算相同；海外手續費另列一行時，對到那筆帳的手續費。
+ */
+export function matchBills(rows, list) {
+  const pairs = [], fee = r => r.amount > 0 && FEE.test(r.name.normalize('NFKC'));
+  if (!rows.length) return new Map();
+  const dates = rows.map(r => r.date).sort(), from = shift(dates[0], 'day', -45), to = shift(dates.at(-1), 'day', 45);
+  list = list.filter(t => t['日期'] >= from && t['日期'] <= to);
+  const near = (a, b, p) => Math.abs(a - b) <= Math.abs(b) * p;
+  for (const r of rows) for (const t of list) {
+    const gap = days(r.date, t['日期']);
+    if (gap > (r.amount < 0 ? 45 : 10)) continue;
+    const isFee = fee(r) && t['海外手續費'] > 0 && Math.abs(t['海外手續費'] - r.amount) <= Math.max(1, r.amount * 0.03);
+    const same = t['類型'] === '收入' ? -t['總額'] === r.amount : t['總額'] === r.amount || t['台幣金額'] === r.amount
+      || t['幣別'] !== 'TWD' && (near(t['總額'], r.amount, 0.03) || near(t['台幣金額'], r.amount, 0.03));
+    if (!isFee && !same) continue;
+    pairs.push({ r, t, use: (isFee && !same ? 'fee:' : '') + t.id, score: gap + (t['付款方式'].startsWith(r.bank) ? 0 : 3) + (t['付款人'] === '我' ? 0 : 5) });
+  }
+  const out = new Map(), used = new Set();
+  for (const { r, t, use } of pairs.sort((a, b) => a.score - b.score)) {
+    if (out.has(r.key) || used.has(use)) continue;
+    out.set(r.key, t.id); used.add(use);
+  }
+  return out;
+}
+
 /** 匯出 CSV：加 BOM 讓 Excel 正確顯示中文；像公式的文字前面加單引號。 */
 export function csv(cols, list) {
   const cell = v => {

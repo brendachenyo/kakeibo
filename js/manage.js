@@ -1,12 +1,12 @@
 // 「更多」裡的管理頁：旅程、固定收支、類別、付款方式、信用卡核對、匯出。
 import * as DB from './db.js';
-import { saveTable, ERRORS } from './sync.js';
+import { saveTable, pullBills, ERRORS } from './sync.js';
 import { icon, CHOICES } from './icons.js';
 
 const COLORS = ['#d9822b', '#c79a1e', '#7d7a45', '#2f8f5b', '#1f8f8a', '#3f7fbf', '#4a72c9', '#7a5cc0', '#c2528b', '#d0607a', '#c94f4f', '#b8573a', '#8a6d4b', '#5a6f85'];
 
 export function setupManage(app) {
-  const { S, $, C, esc, money, exact, options, seg, sheet, say, badge, rowsView, newest, openDrill, paintDrill, closeLayer, render, reload, toast, confirmBox, cats, pays, trips, partner, number } = app;
+  const { S, $, C, esc, money, exact, options, seg, sheet, say, badge, rowsView, newest, openDrill, paintDrill, closeLayer, render, reload, toast, confirmBox, cats, pays, trips, partner, number, openDraft } = app;
   const val = id => $('#m-' + id)?.value.trim() ?? '';
   const field = (label, id, value, attr = '') => `<label class="field"><span>${label}</span><input id="m-${id}" value="${esc(value)}" ${attr}></label>`;
   const select = (label, id, list, now, attr = '') => `<label class="field"><span>${label}</span><select id="m-${id}" ${attr}>${options(list, now)}</select></label>`;
@@ -263,6 +263,39 @@ export function setupManage(app) {
       <p class="mute small" style="padding:0 4px 10px">共 ${all.length} 筆。只列你付款的支出，依付款日期。帳單的入帳日可能晚幾天。</p>${all.length ? rowsView(all, { date: true }) : '<div class="empty"><p>這段期間沒有紀錄</p></div>'}`;
   }
   document.addEventListener('change', e => { const k = e.target.dataset?.recon; if (k && e.target.value) { rec[k] = e.target.value; $('#recon').innerHTML = reconResult(); } });
+  /* ---------- 帳單對帳：帳單有、帳上沒有的項目 ---------- */
+  const bill = { data: null, error: '', busy: false, showSkipped: false };
+  const billRepaint = () => { if (S.drill.at(-1)?.bills && !S.form) paintDrill(); };
+  async function loadBills(month, marks) {
+    if (bill.busy) return;
+    bill.busy = true; bill.error = ''; billRepaint();
+    try { bill.data = await pullBills(month, marks); } catch (e) { bill.error = ERRORS[e.message] || e.detail || e.message; }
+    bill.busy = false; billRepaint();
+  }
+  const billMonth = m => `${m.slice(0, 4)} 年 ${Number(m.slice(5))} 月`;
+  function billsPage() {
+    const d = bill.data;
+    const error = bill.error ? `<p class="bad" style="padding:8px 4px">${esc(bill.error)}</p><button class="btn alt" data-a="billretry">再試一次</button>` : '';
+    if (!d) return error || '<div class="empty"><p>讀取帳單中⋯</p></div>';
+    if (d.off) return '<div class="empty"><p>還沒有連接刷卡明細。</p><p class="small">請到 Apps Script 執行 setup。</p></div>';
+    if (!d.months.length) return '<div class="empty"><p>刷卡明細裡沒有帳單</p></div>';
+    const skipped = new Set(d.skipped), hit = C.matchBills(d.rows, S.tx);
+    const none = d.rows.filter(r => !hit.has(r.key) && !skipped.has(r.key)).sort((a, b) => a.date < b.date ? 1 : -1), bank = none.filter(C.isBankItem);
+    bill.left = none.filter(r => !C.isBankItem(r));
+    bill.gone = d.rows.filter(r => skipped.has(r.key));
+    const off = bill.busy ? 'disabled' : '', matched = d.rows.filter(r => hit.has(r.key) && !skipped.has(r.key)).length;
+    const line = r => `<div class="line"><span>${esc(r.name.normalize('NFKC'))}<br><span class="mute small">${esc([r.date.replaceAll('-', '/'), r.card.startsWith(r.bank) ? r.card : [r.bank, r.card].filter(Boolean).join(' ')].join('・'))}</span></span><b class="num">${money(r.amount)}</b></div>`;
+    return `<label class="field"><span>帳單月份</span><select id="bill-month" ${off}>${options(d.months.map(m => [m, billMonth(m)]), d.month)}</select></label>${error}
+      <div class="totals" id="bill-sum" style="margin:14px 0 6px"><div><span class="mute small">帳上沒有</span><b class="num">${bill.left.length}</b></div><div><span class="mute small">對得到</span><b class="num">${matched}</b></div><div><span class="mute small">不用記</span><b class="num">${bill.gone.length}</b></div></div>
+      <p class="mute small" style="padding:0 4px 10px">用金額和相近日期比對。幾筆合併記成一筆、分期，或金額記得不一樣時，也會列在這裡。</p>
+      ${d.broken ? `<p class="bad small" style="padding:0 4px 10px">刷卡明細有 ${d.broken} 列的日期或金額看不懂，沒有列入。</p>` : ''}
+      ${bill.left.length ? `<div class="card" id="bill-left">${bill.left.map((r, i) => `<div class="due-row">${line(r)}<div class="two"><button class="btn alt" style="margin:0" data-a="billskip" data-v="${i}" ${off}>不用記</button><button class="btn" style="margin:0" data-a="billadd" data-v="${i}">補記</button></div></div>`).join('')}</div>` : '<div class="empty"><p>這一期都對得到</p></div>'}
+      ${bank.length ? `<details class="card" id="bill-bank"><summary style="min-height:44px;display:flex;align-items:center;cursor:pointer">海外服務費與刷卡回饋 ${bank.length} 筆，合計 ${money(bank.reduce((s, r) => s + r.amount, 0))}（點開查看）</summary>${bank.map(line).join('')}</details>` : ''}
+      ${bill.gone.length ? `<button class="btn alt" data-a="billshow">${bill.showSkipped ? '收起' : '查看'}不用記的 ${bill.gone.length} 筆</button>` : ''}
+      ${bill.showSkipped && bill.gone.length ? `<div class="card" id="bill-gone">${bill.gone.map((r, i) => `<div class="due-row">${line(r)}<button class="btn alt" style="margin:0" data-a="billback" data-v="${i}" ${off}>恢復</button></div>`).join('')}</div>` : ''}`;
+  }
+  const billMark = (r, on) => loadBills(bill.data.month, [{ '帳單項目': r.key, '不用記': on, '更新時間': C.stamp() }]);
+  document.addEventListener('change', e => { if (e.target.id === 'bill-month') loadBills(e.target.value); });
   const COLS = ['id', '日期', '類型', '帳本', '付款人', '大類', '子類', '旅程', '名稱', '幣別', '原幣金額', '匯率', '台幣金額', '海外手續費', '總額', '我的比例', '付款方式', '結算月份', '固定規則 id', '備註', '建立時間', '更新時間'];
   function exportCsv() {
     const all = [...S.tx].sort(newest).reverse();
@@ -307,6 +340,18 @@ export function setupManage(app) {
     rule: v => editRule(rules()[v]),
     rulenew: () => editRule(null),
     recon: () => openDrill({ title: '信用卡核對', view: reconPage }),
+    bills: () => { openDrill({ title: '帳單對帳', bills: true, view: billsPage }); loadBills(bill.data?.month || ''); },
+    billretry: () => loadBills(bill.data?.month || ''),
+    billshow: () => { bill.showSkipped = !bill.showSkipped; paintDrill(); },
+    billskip: v => billMark(bill.left[v], true),
+    billback: v => billMark(bill.gone[v], false),
+    billadd: v => {
+      const r = bill.left[v];
+      openDraft(C.complete({
+        id: C.uuid(), '日期': r.date, '類型': '支出', '帳本': '私帳', '付款人': '我', '大類': '', '子類': '', '旅程': '', '名稱': r.name.normalize('NFKC').slice(0, 200), '幣別': 'TWD', '原幣金額': r.amount, '匯率': 1,
+        '海外手續費': 0, '我的比例': 0.5, '付款方式': C.billPay(r, pays()), '結算月份': '', '固定規則 id': '', '備註': '', '建立時間': '', '更新時間': '', '已刪除': false,
+      }), true);
+    },
     export: exportCsv,
   };
   return act;

@@ -1,10 +1,10 @@
 import * as C from './calc.js';
 import * as DB from './db.js';
-import { sync, post, validUrl, ERRORS } from './sync.js';
+import { sync, post, pullInbox, validUrl, ERRORS } from './sync.js';
 import { icon } from './icons.js';
 import { setupManage } from './manage.js';
 
-const VERSION = '1.7.0'; // 與 sw.js 相同
+const VERSION = '1.8.0'; // 與 sw.js 相同
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const money = n => C.round(n).toLocaleString('en-US').replace('-', '−');
@@ -20,8 +20,8 @@ const S = {
 /* ---------- 資料 ---------- */
 
 async function reload() {
-  const [recs, meta, lastSync, skipped, gone, status] = await Promise.all([DB.all(), ...['meta', 'lastSync', 'skipped', 'gone', 'status'].map(DB.get)]);
-  Object.assign(S, { recs, meta, lastSync, skipped, status: status || {}, known: new Set([...recs.map(x => x.id), ...(gone || [])]), months: {}, tx: [] });
+  const [recs, meta, lastSync, skipped, gone, status, inbox, inboxSkip] = await Promise.all([DB.all(), ...['meta', 'lastSync', 'skipped', 'gone', 'status', 'inbox', 'inboxSkip'].map(DB.get)]);
+  Object.assign(S, { recs, meta, lastSync, skipped, status: status || {}, inbox: inbox || { rows: [] }, inboxSkip: inboxSkip || [], known: new Set([...recs.map(x => x.id), ...(gone || [])]), months: {}, tx: [] });
   for (const [k, order] of Object.entries(S.order)) if (S.meta?.[k]) S.meta[k] = C.withOrder(S.meta[k], order); // 還沒存完的排序先照畫面上的
   for (const { id, d } of recs) {
     if (id.startsWith('m:')) S.months[d['結算月份']] = d;
@@ -40,12 +40,20 @@ const cats = () => [...(S.meta?.['類別'] || [])].sort(byOrder);
 const pays = () => [...(S.meta?.['付款方式'] || [])].sort(byOrder);
 const trips = () => S.meta?.['旅程'] || [];
 
+/** 收件匣讀取失敗不影響記帳的同步狀態，只在收件匣的位置顯示原因。 */
+let inboxAt = 0;
+async function checkInbox(now) {
+  if (!now && !S.inboxSkip.length && Date.now() - inboxAt < 60000) return;
+  inboxAt = Date.now();
+  try { await pullInbox(); S.inboxError = ''; } catch (e) { S.inboxError = ERRORS[e.message] || e.detail || e.message; }
+}
 async function runSync(manual) {
   if (!S.cfg) return;
   S.busy = true; paintPill();
   try {
     await sync();
     S.error = S.detail = '';
+    await checkInbox(manual);
     if (manual) toast('已同步');
   } catch (e) {
     S.error = ERRORS[e.message] || '同步失敗：' + (e.detail || e.message);
@@ -156,7 +164,7 @@ function periodLabel() {
 function listView() {
   const f = S.filter, n = Object.values(f).filter(Boolean).length, range = f.from || f.to;
   const names = k => [...new Set(S.tx.map(t => t[k]).filter(Boolean))];
-  return `${dueView()}${seg('mode', [['day', '日'], ['month', '月'], ['year', '年'], ['all', '全部']], S.mode)}
+  return `${inboxView()}${dueView()}${seg('mode', [['day', '日'], ['month', '月'], ['year', '年'], ['all', '全部']], S.mode)}
     ${range ? `<div class="period"><span class="mute small" style="padding:12px 4px">${esc(f.from || '最早')} 到 ${esc(f.to || '最新')}</span></div>`
     : S.mode === 'all' ? '' : `<div class="period"><button data-a="move" data-v="-1" aria-label="上一期">${icon('left')}</button>
       ${pickButton('list', periodLabel())}<button data-a="move" data-v="1" aria-label="下一期">${icon('right')}</button></div>`}
@@ -188,6 +196,18 @@ function rowsView(list, { mine = false, date = false } = {}) {
       <span class="mid"><span>${esc(t['名稱'] || t['子類'] || t['大類'])}</span><span class="mute small">${esc(info.join('・'))}</span></span>
       <span class="amt num ${inc ? 'in' : ''}">${inc ? '+' : ''}${money(part ? C.myShare(t) : t['總額'])}<small>${esc(note)}</small></span></button>`;
   }).join('')}</div>`;
+}
+/** 其他 AI 寫進收件匣、等待確認的帳。 */
+function inboxView() {
+  const lists = { cats: cats(), pays: pays(), trips: trips(), partner: partner() };
+  S.box = S.inbox.rows.filter(r => !S.known.has(r['編號']) && !S.inboxSkip.includes(r['編號'])).map(r => ({ ...C.inboxTx(r, lists), row: r }));
+  if (!S.box.length) return S.inboxError ? `<p class="bad small" style="padding:0 4px 10px">收件匣讀取失敗：${esc(S.inboxError)}</p>` : '';
+  return `<div class="card" id="inbox" style="margin:0 0 14px"><h2>收件匣待確認 ${S.box.length} 筆</h2>${S.box.slice(0, 20).map(({ t, problems, row }, i) => {
+    const info = [t['日期'].replaceAll('-', '/'), t['類型'] === '收入' ? '收入' : t['帳本'], t['付款人'] !== '我' && t['付款人'] + '付', [t['大類'], t['子類']].filter(Boolean).join('＞'), t['付款方式'], t['旅程'], t['備註'], row['來源'] && row['來源'] + ' 記的'].filter(Boolean);
+    return `<div class="due-row"><div class="line"><span>${esc(t['名稱'] || t['子類'] || t['大類'] || '沒有名稱')}<br><span class="mute small">${esc(info.join('・'))}</span></span><b class="num ${t['類型'] === '收入' ? 'in' : ''}">${money(t['總額'])}</b></div>
+    ${problems.length ? `<p class="bad small" style="margin:0 0 10px">${esc(problems.join('、'))}，請按「修改」。</p>` : ''}
+    <div class="three"><button class="btn alt" data-a="boxskip" data-v="${i}">略過</button><button class="btn alt" data-a="boxedit" data-v="${i}">修改</button><button class="btn" data-a="boxok" data-v="${i}" ${problems.length ? 'disabled' : ''}>入帳</button></div></div>`;
+  }).join('')}${S.box.length > 20 ? `<p class="mute small">先顯示 20 筆，處理完會出現其他的。</p>` : ''}</div>`;
 }
 /** 到期、等待確認的固定收支。 */
 function dueView() {
@@ -398,6 +418,13 @@ async function askSame(t, old) {
   return confirmBox('可能重複了', `${t['日期'].replaceAll('-', '/')} 已經有${same.length > 1 ? ` ${same.length} 筆` : '一筆'} ${money(t['總額'])}：${list}。確定要再存這一筆嗎？`, '不是重複，儲存', '', '回去看看');
 }
 /** 新增、修改、刪除碰到已結月份時先提醒。回傳要一起寫入的項目；按取消則回傳 null。 */
+const askPay = async (d, old) => d['類型'] !== '支出' || d['付款人'] !== '我' || d['付款方式'] || old && !old['付款方式']
+  || confirmBox('沒有選付款方式', '之後核對信用卡帳單時，會找不到這一筆。', '不記付款方式，直接儲存', '', '回去選');
+/** 用準備好的內容打開「記一筆」，不影響下次的預設值。stay 為真時，存完留在原本的頁面。 */
+function openDraft(t, stay = false) {
+  S.form = { t, isNew: true, fixed: true, stay, expr: String(t['原幣金額'] || ''), ...feeState(t), lastPay: t['付款方式'] || pays().find(p => p['啟用'])?.['名稱'] || '', autoTrip: '', skipTrip: true, more: false };
+  openEntry();
+}
 async function guard(old, now) {
   const c = C.lockedChange(old, now, isSettled), items = [];
   if (!c) return now ? [{ id: now.id, d: now }] : [];
@@ -430,7 +457,7 @@ function moreView() {
       <button class="btn" data-a="sync" ${S.busy ? 'disabled' : ''}>${S.busy ? '同步中⋯' : '立即同步'}</button>
       <button class="btn alt" data-a="reset" ${n || S.busy ? 'disabled' : ''}>清除本機資料並重新下載</button>
       ${n ? '<p class="mute small">有未同步資料時不能清除。</p>' : ''}</div>
-    <div class="card" style="padding:4px 16px">${[['trips', 'plane', '旅程'], ['rules', 'repeat', '固定收支'], ['cats', 'list', '類別'], ['pays', 'card', '付款方式'], ['recon', 'search', '信用卡核對'], ['export', 'export', '匯出 CSV']]
+    <div class="card" style="padding:4px 16px">${[['trips', 'plane', '旅程'], ['rules', 'repeat', '固定收支'], ['cats', 'list', '類別'], ['pays', 'card', '付款方式'], ['bills', 'card', '帳單對帳'], ['recon', 'search', '信用卡核對'], ['export', 'export', '匯出 CSV']]
     .map(([a, i, t]) => `<button class="line" data-a="${a}"><span class="menu">${icon(i, 20)}${t}</span>${icon('right', 18)}</button>`).join('')}</div>
     <div class="card"><h2>自動工作</h2><p>固定收支上次執行：<span class="num">${esc(S.status.daily || '尚未執行')}</span></p><p>上次備份試算表：<span class="num">${esc(S.status.backup || '尚未備份')}</span></p>
       ${S.status.daily && S.status.daily < C.shift(C.today(), 'day', -2) ? '<p class="bad">每天的自動工作已經超過兩天沒有執行，請到 Apps Script 重新執行 setup。</p>' : ''}</div>
@@ -591,8 +618,7 @@ async function saveForm() {
   saving = true;
   try {
     const old = f.isNew ? null : S.tx.find(x => x.id === d.id);
-    if (d['類型'] === '支出' && d['付款人'] === '我' && !d['付款方式'] && !(old && !old['付款方式'])
-      && !await confirmBox('沒有選付款方式', '之後核對信用卡帳單時，會找不到這一筆。', '不記付款方式，直接儲存', '', '回去選')) return;
+    if (!await askPay(d, old)) return;
     if (!await askSame(d, old)) return;
     const now = C.stamp();
     const t = { ...d, '建立時間': d['建立時間'] || now, '更新時間': now, '已刪除': false };
@@ -603,7 +629,7 @@ async function saveForm() {
       S.last = { book: d['帳本'], pay: d['付款方式'] || f.lastPay, big: f.autoTrip ? S.last.big : d['大類'] };
       await DB.set('last', S.last);
     }
-    if (f.isNew) { S.drill = []; S.tab = 'list'; S.date = d['日期']; }
+    if (f.isNew && !f.stay) { S.drill = []; S.tab = 'list'; S.date = d['日期']; }
     await reload();
     closeLayer(); render();
     toast(f.refund ? '已記下退款' : f.isNew ? '已記下' : '已修改');
@@ -625,7 +651,7 @@ const dirty = () => S.form && JSON.stringify([S.form.t, S.form.expr, S.form.fee,
 /* ---------- 操作 ---------- */
 
 const act = {
-  ...setupManage({ S, $, C, esc, money, exact, options, seg, sheet, say, badge, colorOf, rowsView, newest, openDrill, paintDrill, closeLayer, render, reload, toast, confirmBox, cats, pays, trips, partner, number, byOrder, inUse: (k, v) => S.tx.some(t => t[k] === v) }),
+  ...setupManage({ S, $, C, esc, money, exact, options, seg, sheet, say, badge, colorOf, rowsView, newest, openDrill, paintDrill, closeLayer, render, reload, toast, confirmBox, cats, pays, trips, partner, number, openDraft, byOrder, inUse: (k, v) => S.tx.some(t => t[k] === v) }),
   tab: v => { if (v === 'add') return newForm(); S.tab = v; render(); },
   pill: async () => { if (S.form) return runSync(true); S.tab = 'more'; render(); },
   connect,
@@ -752,8 +778,22 @@ const act = {
   },
   dueedit: v => {
     const x = S.due[v], t = C.fixedTx(x.rule, x);
-    S.form = { t, isNew: true, fixed: true, expr: String(t['原幣金額']), ...feeState(t), lastPay: t['付款方式'], autoTrip: '', skipTrip: true, more: false };
-    openEntry();
+    openDraft(t);
+  },
+  boxok: async v => {
+    const x = S.box[v], now = C.stamp();
+    if (!x || x.problems.length) return;
+    const t = { ...x.t, '建立時間': now, '更新時間': now };
+    if (!await askPay(t) || !await askSame(t)) return;
+    const items = await guard(null, t);
+    if (items) await commit(items, '已入帳');
+  },
+  boxedit: v => openDraft({ ...S.box[v].t }),
+  boxskip: async v => {
+    const { t } = S.box[v];
+    if (!await confirmBox('略過這一筆？', `${t['名稱'] || t['大類']}　${money(t['總額'])}。不會入帳，也不會再出現。`, '略過')) return;
+    await DB.set('inboxSkip', [...new Set([...S.inboxSkip, t.id])]);
+    await reload(); render(); toast('已略過'); runSync();
   },
   dueskip: async v => {
     const x = S.due[v], now = C.stamp();

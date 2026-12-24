@@ -75,6 +75,22 @@ async function once() {
   await DB.set('lastSync', Date.now());
 }
 
+/** 讀取收件匣，並送出按過「略過」的編號。後端是舊版時當作沒有收件匣。 */
+export async function pullInbox() {
+  const cfg = await DB.get('cfg'), skip = await DB.get('inboxSkip') || [];
+  if (!cfg) return;
+  let out;
+  try { out = await post(cfg, { action: 'inbox', skip }); } catch (e) {
+    if (e.message !== 'action') throw e;
+    out = { off: true, rows: [] };
+  }
+  await DB.set('inbox', out);
+  if (!out.off && skip.length) await DB.set('inboxSkip', (await DB.get('inboxSkip') || []).filter(id => !skip.includes(id)));
+}
+
+/** 讀取某一期帳單；marks 是「不用記」的變更。 */
+export const pullBills = async (month, marks = []) => post(await DB.get('cfg'), { action: 'bills', month, marks });
+
 /** 修改類別、付款方式、旅程、固定收支。需要連線；先把手機上的資料送完再改。 */
 export async function saveTable(table, base, rows, rename) {
   const cfg = await DB.get('cfg');
