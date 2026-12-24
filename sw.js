@@ -1,5 +1,5 @@
 // 離線時也能開啟。改了任何前端檔案，都要把 VERSION 加一（js/app.js 的 VERSION 一起改）。
-const VERSION = '1.8.2';
+const VERSION = '1.9.0';
 const CACHE = 'kakeibo-' + VERSION;
 const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'js/app.js', 'js/calc.js', 'js/db.js', 'js/sync.js', 'js/icons.js', 'js/manage.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];

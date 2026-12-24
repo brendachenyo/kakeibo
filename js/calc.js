@@ -255,6 +255,36 @@ export function inboxTx(row, { cats, pays, trips, partner }) {
   return { t, problems };
 }
 
+/* ---------- 信用卡回饋上限 ---------- */
+
+/** 日期所在的這一期。結帳日 0 表示曆月；結帳日 6 表示 7 日到下個月 6 日。月底較短時用當月最後一天。 */
+export function capPeriod(day, date) {
+  const first = date.slice(0, 7) + '-01', close = n => {
+    const m = shift(first, 'month', n), last = shift(shift(m, 'month', 1), 'day', -1);
+    return day && day < Number(last.slice(8)) ? m.slice(0, 8) + String(day).padStart(2, '0') : last;
+  };
+  const n = date <= close(0) ? 0 : 1;
+  return { from: shift(close(n - 1), 'day', 1), to: close(n) };
+}
+export const capSkips = cap => cap['不計入'].split('\n').filter(Boolean);
+/** 這一期算進上限的交易。刷卡額不含海外手續費；公帳與代墊算整筆，因為都是刷我的卡。 */
+export function capList(cap, list, date) {
+  const { from, to } = capPeriod(cap['結帳日'], date), skip = new Set(capSkips(cap));
+  return list.filter(t => t['付款方式'] === cap['付款方式'] && t['日期'] >= from && t['日期'] <= to && t['類型'] === '支出' && t['付款人'] === '我'
+    && !(isAdvance(t) && t['子類'] === REPAY) && !skip.has(t['大類']) && !skip.has(`${t['大類']}＞${t['子類']}`));
+}
+export function capUse(cap, list, date) {
+  const used = capList(cap, list, date).reduce((s, t) => s + t['台幣金額'], 0), max = cap['上限'];
+  return { ...capPeriod(cap['結帳日'], date), used, max, left: Math.max(0, max - used), level: used >= max ? 100 : used >= max * 0.8 ? 80 : 0 };
+}
+/** 這次存檔讓哪些卡剛好跨過 80% 或滿額。seen 是已經提醒過的，同一期同一個門檻只提醒一次。 */
+export function capAlerts(caps, before, after, date, seen = []) {
+  return caps.filter(c => c['啟用']).flatMap(cap => {
+    const a = capUse(cap, before, date), z = capUse(cap, after, date), key = [cap['名稱'], z.from, z.level].join('|');
+    return z.level > a.level && !seen.includes(key) ? [{ cap, key, ...z }] : [];
+  });
+}
+
 const days = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 86400000;
 const word = s => s.normalize('NFKC').toLowerCase();
 /** 帳單上的卡片對應到 app 的付款方式。帳單只寫銀行時，用該銀行排序最前面的；寫了卡名卻對不上就回傳空白，讓使用者自己選。pays 要先依排序排好。 */

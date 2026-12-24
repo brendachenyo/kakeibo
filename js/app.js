@@ -4,7 +4,7 @@ import { sync, post, pullInbox, validUrl, ERRORS } from './sync.js';
 import { icon } from './icons.js';
 import { setupManage } from './manage.js';
 
-const VERSION = '1.8.2'; // 與 sw.js 相同
+const VERSION = '1.9.0'; // 與 sw.js 相同
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const money = n => C.round(n).toLocaleString('en-US').replace('-', '−');
@@ -411,8 +411,22 @@ async function reopen() {
 /** 寫入本機、更新畫面、送出同步。 */
 async function commit(items, text) {
   try { await DB.save(...items); } catch (e) { toast('沒有存成功：' + (e.message || e)); return false; }
-  await reload(); closeLayer(); render(); toast(text); runSync();
+  const before = S.tx;
+  await reload(); closeLayer(); render(); toast(text); runSync(); capRemind(before);
   return true;
+}
+/** 存檔後，信用卡刷卡額剛跨過回饋上限的 80% 或滿額時提醒。 */
+async function capRemind(before) {
+  const caps = S.meta?.['回饋上限'], after = S.tx;
+  if (!caps?.length) return;
+  const seen = await DB.get('capSeen') || [], list = C.capAlerts(caps, before, after, C.today(), seen);
+  if (!list.length) return;
+  await DB.set('capSeen', [...seen, ...list.map(x => x.key)].slice(-60));
+  for (const x of list) {
+    const full = x.level === 100, next = C.shift(x.to, 'day', 1);
+    const go = await confirmBox(full ? '回饋上限已滿' : '快到回饋上限了', `「${x.cap['付款方式']}」這一期已刷 ${money(x.used)}，${full ? `超過上限 ${money(x.max)} 的部分可能沒有加碼回饋` : `上限 ${money(x.max)}，還剩 ${money(x.left)}`}。${Number(next.slice(5, 7))}/${Number(next.slice(8))} 重新計算。`, '看各卡額度', '', '知道了');
+    if (go && !S.form) { act.caps(); return; }
+  }
 }
 /** 同一天已有同金額的帳就先提醒。回傳 true 表示可以存。 */
 async function askSame(t, old) {
@@ -461,7 +475,7 @@ function moreView() {
       <button class="btn" data-a="sync" ${S.busy ? 'disabled' : ''}>${S.busy ? '同步中⋯' : '立即同步'}</button>
       <button class="btn alt" data-a="reset" ${n || S.busy ? 'disabled' : ''}>清除本機資料並重新下載</button>
       ${n ? '<p class="mute small">有未同步資料時不能清除。</p>' : ''}</div>
-    <div class="card" style="padding:4px 16px">${[['trips', 'plane', '旅程'], ['rules', 'repeat', '固定收支'], ['cats', 'list', '類別'], ['pays', 'card', '付款方式'], ['bills', 'card', '帳單對帳'], ['recon', 'search', '信用卡核對'], ['export', 'export', '匯出 CSV']]
+    <div class="card" style="padding:4px 16px">${[['trips', 'plane', '旅程'], ['rules', 'repeat', '固定收支'], ['cats', 'list', '類別'], ['pays', 'card', '付款方式'], ...(S.meta?.['回饋上限'] ? [['caps', 'back', '信用卡回饋上限']] : []), ['bills', 'card', '帳單對帳'], ['recon', 'search', '信用卡核對'], ['export', 'export', '匯出 CSV']]
     .map(([a, i, t]) => `<button class="line" data-a="${a}"><span class="menu">${icon(i, 20)}${t}</span>${icon('right', 18)}</button>`).join('')}</div>
     <div class="card"><h2>自動工作</h2><p>固定收支上次執行：<span class="num">${esc(S.status.daily || '尚未執行')}</span></p><p>上次備份試算表：<span class="num">${esc(S.status.backup || '尚未備份')}</span></p>
       ${S.status.daily && S.status.daily < C.shift(C.today(), 'day', -2) ? '<p class="bad">每天的自動工作已經超過兩天沒有執行，請到 Apps Script 重新執行 setup。</p>' : ''}</div>
@@ -635,6 +649,7 @@ async function saveForm() {
     const items = await guard(old, t);
     if (!items) return;
     await DB.save(...items);
+    const before = S.tx;
     if (f.isNew && !f.fixed && !f.refund && d['類型'] === '支出' && !C.isAdvance(d)) { // 代墊不常記，不當成下次的預設
       S.last = { book: d['帳本'], pay: d['付款方式'] || f.lastPay, big: f.autoTrip ? S.last.big : d['大類'] };
       await DB.set('last', S.last);
@@ -643,7 +658,7 @@ async function saveForm() {
     await reload();
     closeLayer(); render();
     toast(f.refund ? '已記下退款' : f.isNew ? '已記下' : '已修改');
-    runSync();
+    runSync(); capRemind(before);
   } catch (e) { toast('沒有存成功：' + (e.message || e)); } finally { saving = false; }
 }
 async function removeForm() {

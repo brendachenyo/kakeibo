@@ -122,6 +122,50 @@ export function setupManage(app) {
     });
   }
 
+  /* ---------- 信用卡回饋上限 ---------- */
+  const caps = () => S.meta['回饋上限'] || [];
+  const md = d => `${Number(d.slice(5, 7))}/${Number(d.slice(8))}`;
+  const capBar = x => `<span class="track"><i style="width:${Math.min(100, Math.max(0, x.used / x.max * 100)).toFixed(1)}%;background:var(--${x.level ? 'bad' : 'main'})"></i></span>`;
+  const capsPage = () => list(caps().map((c, i) => {
+    const x = C.capUse(c, S.tx, C.today());
+    return `<button class="row ${c['啟用'] ? '' : 'off'}" data-a="cap" data-v="${i}"><span class="mid"><span>${esc(c['名稱'])}</span>${capBar(x)}
+      <span class="mute small num">已刷 ${money(x.used)}／${money(x.max)}${c['啟用'] ? `・${md(C.shift(x.to, 'day', 1))} 重新計算` : '・停用'}</span></span><span class="amt num">${x.level === 100 ? '已滿' : money(x.left)}<small>${x.level === 100 ? '' : '還剩'}</small></span></button>`;
+  }).join('')) + '<p class="mute small" style="padding:8px 4px">刷到 80% 和滿額時，存檔後會各提醒一次。數字依記帳日期估算，銀行可能用入帳日，結帳日前後會有出入。只記自己那一份的帳會少算。</p>';
+  function capPage(name) {
+    const c = caps().find(x => x['名稱'] === name);
+    if (!c) return '<div class="empty"><p>找不到這個上限</p></div>';
+    const x = C.capUse(c, S.tx, C.today()), all = C.capList(c, S.tx, C.today()).sort(newest), skips = C.capSkips(c);
+    return `<div class="totals"><div><span class="mute small">已刷</span><b class="num">${money(x.used)}</b></div><div><span class="mute small">上限</span><b class="num">${money(x.max)}</b></div><div><span class="mute small">還剩</span><b class="num">${money(x.left)}</b></div></div>
+      <p class="mute small" style="padding:8px 4px 10px">${esc(c['付款方式'])}，${md(x.from)} 到 ${md(x.to)}。${skips.length ? `不算：${esc(skips.join('、'))}。` : '全部消費都算。'}不含海外手續費。</p>
+      ${all.length ? rowsView(all, { date: true }) : '<div class="empty"><p>這一期還沒有消費</p></div>'}`;
+  }
+  let skipDraft = [];
+  const skipView = () => {
+    const spend = cats().filter(c => c['類型'] === '支出'), choices = [...new Set(spend.map(c => c['大類']))].flatMap(b => [[b, `${b}（整類）`], ...spend.filter(c => c['大類'] === b && c['子類']).map(c => `${b}＞${c['子類']}`)]);
+    return `${skipDraft.map((s, i) => `<div class="line"><span>${esc(s)}</span><button class="icon-btn" data-a="capunskip" data-v="${i}" aria-label="移除 ${esc(s)}">${icon('close', 18)}</button></div>`).join('')}
+      <label class="field"><span>不算進去的類別</span><select id="m-skip">${options(choices.filter(x => !skipDraft.includes(Array.isArray(x) ? x[0] : x)), '', '選一個加入')}</select></label>`;
+  };
+  document.addEventListener('change', e => { if (e.target.id === 'm-skip' && e.target.value) { skipDraft.push(e.target.value); $('#cap-skips').innerHTML = skipView(); } });
+  function editCap(old) {
+    const c = old || { '名稱': '', '付款方式': '', '上限': '', '結帳日': 0, '不計入': '', '啟用': true };
+    skipDraft = C.capSkips(c);
+    const cards = pays().filter(p => p['啟用'] && p['類型'] === '信用卡' || p['名稱'] === c['付款方式']).map(p => p['名稱']);
+    open(old ? '修改回饋上限' : '新增回饋上限', `${field('名稱', 'name', c['名稱'], 'maxlength="50"')}${select('信用卡', 'pay', cards, c['付款方式'])}
+      <div class="two">${field('刷卡額上限', 'max', c['上限'], 'inputmode="numeric"')}${select('重新計算', 'day', [[0, '每月 1 日'], ...Array.from({ length: 31 }, (_, i) => [i + 1, `${i + 1} 日結帳後`])], c['結帳日'])}</div>
+      <div id="cap-skips">${skipView()}</div>${select('狀態', 'on', ONOFF, c['啟用'] ? '1' : '')}${save}${old ? remove : ''}`, {
+      save: () => {
+        const row = { '名稱': val('name'), '付款方式': val('pay'), '上限': number(val('max')), '結帳日': Number(val('day')), '不計入': skipDraft.join('\n'), '啟用': !!val('on') };
+        if (!row['名稱']) return say('請填名稱');
+        if (!row['付款方式']) return say('請選信用卡');
+        if (!(row['上限'] > 0)) return say('請填刷卡額上限');
+        if (row['名稱'] !== old?.['名稱'] && caps().some(x => x['名稱'] === row['名稱'])) return say('已經有這個名稱');
+        return write('回饋上限', rows => old ? rows.map(x => x['名稱'] === old['名稱'] ? row : x) : [...rows, row], { ok: () => { const d = S.drill.at(-1); if (d.cap) d.cap = d.title = row['名稱']; } });
+      },
+      ask: () => ['刪除回饋上限？', `「${old['名稱']}」之後不會再提醒。交易不受影響。`],
+      remove: () => write('回饋上限', rows => rows.filter(x => x['名稱'] !== old['名稱']), { done: '已刪除', ok: () => S.drill.pop() }),
+    });
+  }
+
   /* ---------- 類別 ---------- */
   let kind = '支出';
   const same = (a, b) => a['類型'] === b['類型'] && a['大類'] === b['大類'] && a['子類'] === b['子類'];
@@ -356,6 +400,11 @@ export function setupManage(app) {
     paynew: () => editPay(null),
     paymove: v => { const [i, d] = step(v), a = move(pays(), i, d); reorder('付款方式', rows => rows.map(r => ({ ...r, '排序': a.findIndex(x => x['名稱'] === r['名稱']) + 1 }))); },
     flushorder: () => flushOrder(),
+    caps: () => openDrill({ title: '信用卡回饋上限', view: capsPage, button: ['capnew', '新增'] }),
+    cap: v => { const name = caps()[v]['名稱'], d = { title: name, cap: name, view: () => capPage(d.cap), button: ['capedit', '修改'] }; openDrill(d); },
+    capnew: () => editCap(null),
+    capedit: () => editCap(caps().find(c => c['名稱'] === top().cap)),
+    capunskip: v => { skipDraft.splice(Number(v), 1); $('#cap-skips').innerHTML = skipView(); },
     cats: () => openDrill({ title: '類別', view: catsPage, button: ['bignew', '新增'] }),
     catkind: v => { kind = v; paintDrill(); },
     cat: v => { const big = bigs()[v]['大類'], d = { title: big, big, view: () => catPage(d.big) }; openDrill(d); },
