@@ -210,7 +210,8 @@ export function setupManage(app) {
         const order = cats(); order.splice(order.findIndex(x => same(x, last)) + 1, 0, row);
         return write('類別', rows => renumber(order)([...rows, row]));
       },
-      remove: () => write('類別', rows => rows.filter(x => !same(x, old)), { done: '已刪除' }),
+      // 刪掉唯一的子類時留下沒有子類的大類，不然整個大類會跟著消失
+      remove: () => write('類別', rows => rows.some(x => x['類型'] === kind && x['大類'] === big && !same(x, old)) ? rows.filter(x => !same(x, old)) : rows.map(x => same(x, old) ? { ...x, '子類': '' } : x), { done: '已刪除' }),
     });
   }
 
@@ -293,9 +294,14 @@ export function setupManage(app) {
   document.addEventListener('change', e => { if (e.target.matches('[data-rule]')) { collect(); if (e.target.id === 'm-payer') draft['付款方式'] = draft['付款人'] === '我' ? pays().find(p => p['啟用'])?.['名稱'] || '' : ''; if (e.target.id === 'm-type') draft['大類'] = draft['子類'] = ''; if (e.target.id === 'm-big') draft['子類'] = ''; if (e.target.id === 'm-book' && draft['我的比例'] === 1) draft['我的比例'] = 0.5; paintRule(); } });
 
   /* ---------- 信用卡核對與匯出 ---------- */
-  const rec = { pay: '', from: C.today().slice(0, 8) + '01', to: C.today() };
+  const rec = { pay: '', from: C.today().slice(0, 8) + '01', to: C.today(), day: C.today() };
   const reconList = () => S.tx.filter(t => t['類型'] === '支出' && t['付款人'] === '我' && t['付款方式'] === rec.pay && t['日期'] >= rec.from && t['日期'] <= rec.to).sort(newest);
   function reconPage() {
+    const now = C.today();
+    if (rec.day !== now) { // app 開著過夜：沒改過的日期跟著換
+      if (rec.to === rec.day) { rec.to = now; if (rec.from === rec.day.slice(0, 8) + '01') rec.from = now.slice(0, 8) + '01'; }
+      rec.day = now;
+    }
     const names = pays().map(p => p['名稱']);
     if (!names.includes(rec.pay)) rec.pay = names[0];
     return `<label class="field"><span>付款方式</span><select data-recon="pay">${options(names, rec.pay)}</select></label>

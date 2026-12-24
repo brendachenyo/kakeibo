@@ -4,7 +4,7 @@ import { sync, post, pullInbox, validUrl, ERRORS } from './sync.js';
 import { icon } from './icons.js';
 import { setupManage } from './manage.js';
 
-const VERSION = '1.10.0'; // 與 sw.js 相同
+const VERSION = '1.11.0'; // 與 sw.js 相同
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const money = n => C.round(n).toLocaleString('en-US').replace('-', '−');
@@ -152,8 +152,9 @@ async function connect() {
 
 const PERIOD = { day: 10, month: 7, year: 4, all: 0 };
 function visible() {
-  const f = S.filter, q = S.q.trim().toLowerCase(), range = f.from || f.to;
-  const head = S.date.slice(0, PERIOD[S.mode]);
+  const f = S.filter, text = S.q.trim().toLowerCase(), range = f.from || f.to;
+  const q = /^[\d,，.−-]+$/.test(text) ? text.replace(/[,，]/g, '').replace('−', '-') : text; // 金額可以照畫面上的「1,234」輸入
+  const head = q ? '' : S.date.slice(0, PERIOD[S.mode]); // 搜尋時找全部期間
   return S.tx.filter(t =>
     (range ? (!f.from || t['日期'] >= f.from) && (!f.to || t['日期'] <= f.to) : t['日期'].startsWith(head)) &&
     (!f.book || t['帳本'] === f.book) && (!f.payer || t['付款人'] === f.payer) && (!f.big || t['大類'] === f.big) &&
@@ -165,23 +166,40 @@ function periodLabel() {
   const [y, m, d] = S.date.split('-').map(Number);
   return S.mode === 'day' ? `${y}/${m}/${d}（${C.weekday(S.date)}）` : S.mode === 'month' ? `${y} 年 ${m} 月` : `${y} 年`;
 }
+/** 期間列。搜尋或指定日期時不看上面選的期間，所以改成文字說明。 */
+function periodView() {
+  const f = S.filter, note = text => `<div class="period"><span class="mute small" style="padding:12px 4px">${esc(text)}</span></div>`;
+  if (f.from || f.to) return note(`${f.from || '最早'} 到 ${f.to || '最新'}`);
+  if (S.q.trim()) return note('搜尋全部期間');
+  return S.mode === 'all' ? '' : `<div class="period"><button data-a="move" data-v="-1" aria-label="上一期">${icon('left')}</button>
+      ${pickButton('list', periodLabel())}<button data-a="move" data-v="1" aria-label="下一期">${icon('right')}</button></div>`;
+}
+const filterCount = () => Object.values(S.filter).filter(Boolean).length;
+/** 只更新明細和期間列，不重畫輸入中的欄位。 */
+function paintResult() {
+  S.limit = 300;
+  $('#period').innerHTML = periodView(); $('#result').innerHTML = resultView();
+  $('[data-a=filter]').classList.toggle('on', filterCount() > 0);
+}
 function listView() {
-  const f = S.filter, n = Object.values(f).filter(Boolean).length, range = f.from || f.to;
-  const names = k => [...new Set(S.tx.map(t => t[k]).filter(Boolean))];
+  const f = S.filter, names = k => [...new Set(S.tx.map(t => t[k]).filter(Boolean))];
+  const lists = {
+    big: [...new Set([...cats().map(c => c['大類']), ...names('大類')])], pay: [...new Set([...pays().map(p => p['名稱']), ...names('付款方式')])],
+    trip: [...new Set([...trips().map(t => t['名稱']), ...names('旅程')])],
+  };
+  for (const [k, list] of Object.entries(lists)) if (f[k] && !list.includes(f[k])) f[k] = ''; // 篩選的項目被改名或刪除
   return `${inboxView()}${dueView()}${seg('mode', [['day', '日'], ['month', '月'], ['year', '年'], ['all', '全部']], S.mode)}
-    ${range ? `<div class="period"><span class="mute small" style="padding:12px 4px">${esc(f.from || '最早')} 到 ${esc(f.to || '最新')}</span></div>`
-    : S.mode === 'all' ? '' : `<div class="period"><button data-a="move" data-v="-1" aria-label="上一期">${icon('left')}</button>
-      ${pickButton('list', periodLabel())}<button data-a="move" data-v="1" aria-label="下一期">${icon('right')}</button></div>`}
+    <div id="period">${periodView()}</div>
     <div class="search"><input id="q" type="search" enterkeyhint="search" placeholder="搜尋名稱、備註、類別、金額" aria-label="搜尋" value="${esc(S.q)}">
-      <button class="icon-btn ${n ? 'on' : ''}" data-a="filter" aria-label="篩選" aria-expanded="${S.filterOpen}">${icon('filter')}</button></div>
+      <button class="icon-btn ${filterCount() ? 'on' : ''}" data-a="filter" aria-label="篩選" aria-expanded="${S.filterOpen}">${icon('filter')}</button></div>
     ${S.filterOpen ? `<div class="card"><div class="two">
       <label class="field"><span>帳本</span><select data-f="book">${options(['公帳', '私帳'], f.book, '全部')}</select></label>
       <label class="field"><span>付款人</span><select data-f="payer">${options(['我', partner()], f.payer, '全部')}</select></label>
-      <label class="field"><span>類別</span><select data-f="big">${options([...new Set([...cats().map(c => c['大類']), ...names('大類')])], f.big, '全部')}</select></label>
-      <label class="field"><span>付款方式</span><select data-f="pay">${options([...new Set([...pays().map(p => p['名稱']), ...names('付款方式')])], f.pay, '全部')}</select></label>
+      <label class="field"><span>類別</span><select data-f="big">${options(lists.big, f.big, '全部')}</select></label>
+      <label class="field"><span>付款方式</span><select data-f="pay">${options(lists.pay, f.pay, '全部')}</select></label>
       <label class="field"><span>開始日期</span><input type="date" data-f="from" value="${f.from}"></label>
       <label class="field"><span>結束日期</span><input type="date" data-f="to" value="${f.to}"></label></div>
-      <label class="field"><span>旅程</span><select data-f="trip">${options([...new Set([...trips().map(t => t['名稱']), ...names('旅程')])], f.trip, '全部')}</select></label>
+      <label class="field"><span>旅程</span><select data-f="trip">${options(lists.trip, f.trip, '全部')}</select></label>
       <button class="btn alt" data-a="clear">清除篩選</button></div>` : ''}
     <div id="result">${resultView()}</div>`;
 }
@@ -201,7 +219,7 @@ function rowsView(list, { mine = false, date = false } = {}) {
     const note = wait.has(t.id) ? '未同步' : part ? '總額 ' + money(t['總額']) : t['幣別'] === 'USD' ? 'USD ' + t['原幣金額'] : t['海外手續費'] ? '含手續費 ' + money(t['海外手續費']) : '';
     return `<button class="row" data-a="edit" data-v="${esc(t.id)}">${badge(look.get(t['大類']))}
       <span class="mid"><span>${esc(t['名稱'] || t['子類'] || t['大類'])}</span><span class="mute small">${esc(info.join('・'))}</span></span>
-      <span class="amt num ${inc ? 'in' : ''}">${inc ? '+' : ''}${money(part ? C.myShare(t) : t['總額'])}<small>${esc(note)}</small></span></button>`;
+      <span class="amt num ${inc ? 'in' : ''}">${inc && t['總額'] > 0 ? '+' : ''}${money(part ? C.myShare(t) : t['總額'])}<small>${esc(note)}</small></span></button>`;
   }).join('')}</div>`;
 }
 /** 其他 AI 寫進收件匣、等待確認的帳。 */
@@ -282,11 +300,19 @@ function groupsView(groups, sum, action) {
 }
 
 /* 點數字後看到的組成交易。每層：title、pick 取得交易、mine 是否用我的負擔、by 再依哪一欄分組、when 正在看的年月 */
+let shown = null; // 畫面上的細項頁
+/** 離開或重畫細項頁之前，記住捲動位置。 */
+const keepTop = () => { const el = $('#drill > div:last-child'); if (el && shown) shown.top = el.scrollTop; };
 function openDrill(d) { S.drill.push(d); paintDrill(); }
 const amountOf = d => t => (d.net && t['類型'] === '支出' ? -1 : 1) * (d.mine ? C.mineOf(t) : t['總額']);
 const keyOf = by => by === 'line' ? C.lineOf : t => t[by];
 function paintDrill() {
-  if (S.drill.at(-1).view) { paintPage(); return; }
+  keepTop();
+  shown = S.drill.at(-1);
+  if (shown.view) paintPage(); else paintList();
+  $('#drill > div:last-child').scrollTop = shown.top || 0;
+}
+function paintList() {
   const d = S.drill.at(-1), list = sorted(d.pick(), d.mine ? C.mineOf : undefined), amount = amountOf(d);
   const sum = list.reduce((s, t) => s + amount(t), 0);
   const groups = d.by ? C.group(list, keyOf(d.by), amount) : [];
@@ -299,11 +325,10 @@ function paintDrill() {
 
 /** 「更多」裡的各個頁面，和點數字的頁面共用返回順序。 */
 function paintPage() {
-  const d = S.drill.at(-1), old = $('#drill .page'), keep = old?.dataset.title === d.title ? old.scrollTop : 0;
+  const d = S.drill.at(-1);
   $('#layer').innerHTML = `<section class="entry" id="drill" role="dialog" aria-label="${esc(d.title)}"><div class="bar"><button class="icon-btn" data-a="back" aria-label="返回">${icon('left')}</button><h1 style="font-size:18px">${esc(d.title)}</h1>
     ${d.button ? `<button data-a="${d.button[0]}" style="color:var(--main);font-weight:600;padding:0 10px">${d.button[1]}</button>` : '<span style="width:44px"></span>'}</div>
-    <div class="page" data-title="${esc(d.title)}">${d.view()}</div></section>`;
-  $('#drill .page').scrollTop = keep;
+    <div class="page">${d.view()}</div></section>`;
 }
 
 /* ---------- 公帳 ---------- */
@@ -345,7 +370,7 @@ function summaryText(m) {
     '計算', `${p}負擔 ${exact(x.burden)}`, `減掉${p}先付 ${exact(x.paid)}`, ...(x.adjust ? [`調整 ${exact(x.adjust)}（${x.row['調整原因']}）`] : []), '',
     x.due ? `${direction(x.due)} ${money(Math.abs(x.due))}` : '這個月不用轉帳'].join('\n');
 }
-const sheet = (title, body) => { $('#layer').innerHTML = `<div class="shade" data-a="close"><div class="sheet" data-a="noop"><div class="bar"><h2>${title}</h2><button data-a="close">取消</button></div>${body}<p id="s-msg" class="bad small" role="alert" style="margin-top:10px"></p></div></div>`; };
+const sheet = (title, body) => { keepTop(); $('#layer').innerHTML = `<div class="shade" data-a="close"><div class="sheet" data-a="noop"><div class="bar"><h2>${title}</h2><button data-a="close">取消</button></div>${body}<p id="s-msg" class="bad small" role="alert" style="margin-top:10px"></p></div></div>`; };
 const say = t => { $('#s-msg').textContent = t; };
 
 /* ---------- 選日期、月份、年份 ---------- */
@@ -538,7 +563,7 @@ function applyTrip() {
 function undoTrip() {
   const f = S.form;
   if (f.t['旅程'] === f.autoTrip) f.t['旅程'] = '';
-  if (f.t['大類'] !== C.ADVANCE) [f.t['大類'], f.t['子類']] = f.before; // 自己選了代墊就保留
+  if (f.t['大類'] === '旅遊' && f.before[0] !== '旅遊') [f.t['大類'], f.t['子類']] = f.before; // 自己選了別的類別就保留
   f.autoTrip = '';
 }
 
@@ -559,6 +584,7 @@ function closeLayer() {
 }
 
 function paintEntry() {
+  keepTop();
   const f = S.form, t = f.t, inc = t['類型'] === '收入', shared = t['帳本'] === '公帳';
   const left = $('#bigs')?.scrollLeft;
   const usable = cats().filter(c => c['類型'] === t['類型'] && (c['啟用'] || c['大類'] === t['大類'] && c['子類'] === t['子類']));
@@ -598,7 +624,8 @@ function paintEntry() {
 
 /** 常用組合。補記帳單、收件匣、固定收支時（fixed）只用來選帳本和類別，所以相同的只留一個。 */
 function usualList() {
-  const { t, fixed } = S.form, list = C.frequent(S.tx).filter(x => !t['旅程'] || x['大類'] === '旅遊');
+  const { t, fixed } = S.form, on = new Set(cats().filter(c => c['啟用'] && c['類型'] === '支出').map(c => `${c['大類']}＞${c['子類']}`));
+  const list = C.frequent(S.tx, 200).filter(x => on.has(`${x['大類']}＞${x['子類']}`) && (!t['旅程'] || x['大類'] === '旅遊')).slice(0, 8); // 停用的類別不列
   const key = x => JSON.stringify([x['帳本'], x['大類'], x['子類']]);
   return fixed ? [...new Map(list.map(x => [key(x), x])).values()] : list;
 }
@@ -609,7 +636,7 @@ function extraView() {
     ${inc ? '' : `<label class="field"><span>旅程</span><select data-t="旅程">${options([...new Set([...trips().map(x => x['名稱']), t['旅程']].filter(Boolean))], t['旅程'], '不屬於旅程')}</select></label>
     <button class="switch" role="switch" aria-checked="${f.fee}" data-a="fee"><span>加海外手續費</span><i></i></button>
     ${f.fee ? `<label class="field"><span>手續費（台幣，可修改）</span><input id="fee" type="text" inputmode="numeric" value="${d['海外手續費']}"></label>` : ''}`}
-    ${shared ? `<div class="two"><label class="field"><span>我的分攤（%）</span><input id="ratio" type="text" inputmode="decimal" value="${+(t['我的比例'] * 100).toFixed(4)}"></label>
+    ${shared ? `<div class="two"><label class="field"><span>我的分攤（%）</span><input id="ratio" type="text" inputmode="decimal" value="${esc(f.badRatio ?? +(t['我的比例'] * 100).toFixed(4))}"></label>
       <label class="field"><span>結算月份</span><input type="month" data-t="結算月份" value="${d['結算月份']}"></label></div>` : ''}
     <label class="field"><span>幣別</span><select data-t="幣別">${options([['TWD', '台幣 TWD'], ['USD', '美元 USD']], t['幣別'])}</select></label>
     ${t['幣別'] === 'USD' ? `<label class="field"><span>匯率（1 美元等於多少台幣）</span><input id="rate" type="text" inputmode="decimal" value="${t['匯率'] === 1 ? '' : t['匯率']}"></label>` : ''}
@@ -657,7 +684,7 @@ async function saveForm() {
       S.last = { book: d['帳本'], pay: d['付款方式'] || f.lastPay, big: f.autoTrip ? S.last.big : d['大類'] };
       await DB.set('last', S.last);
     }
-    if (f.isNew && !f.stay) { S.drill = []; S.tab = 'list'; S.date = d['日期']; }
+    if (f.isNew && !f.stay) { S.drill = []; S.tab = 'list'; S.date = d['日期']; S.filter = { ...EMPTY_FILTER }; S.q = ''; } // 清掉篩選，才看得到剛記的這一筆
     await reload();
     closeLayer(); render();
     toast(f.refund ? '已記下退款' : f.isNew ? '已記下' : '已修改');
@@ -677,6 +704,14 @@ async function removeForm() {
 const dirty = () => S.form && JSON.stringify([S.form.t, S.form.expr, S.form.fee, S.form.feeManual]) !== S.form.origin;
 
 /* ---------- 操作 ---------- */
+
+/** 給「入帳」用：待確認清單處理完一筆，下一筆會補到同一個位置。處理中和剛處理完的半秒內不接受再按，避免連點時多入帳一筆。略過會先詢問，不需要。 */
+let handling = false, handledAt = -1e9;
+const single = fn => async v => {
+  if (handling || performance.now() - handledAt < 500) return;
+  handling = true;
+  try { await fn(v); } finally { handling = false; handledAt = performance.now(); }
+};
 
 const act = {
   ...setupManage({ S, $, C, esc, money, exact, options, seg, sheet, say, badge, colorOf, rowsView, newest, openDrill, paintDrill, closeLayer, render, reload, toast, confirmBox, cats, pays, trips, partner, number, openDraft, byOrder, inUse: (k, v) => S.tx.some(t => t[k] === v) }),
@@ -715,7 +750,13 @@ const act = {
   limit: () => { S.limit += 300; $('#result').innerHTML = resultView(); },
   edit: v => { editForm(v); },
   close: async () => { if (dirty() && !await confirmBox('放棄輸入的內容？', '這一筆還沒有儲存。', '放棄')) return; closeLayer(); },
-  copy: () => newForm(S.tx.find(x => x.id === S.form.t.id)),
+  copy: async () => {
+    if (dirty() && !await confirmBox('放棄修改的內容？', '這一筆的修改還沒有儲存，會用修改前的內容複製。', '放棄修改')) return;
+    const f = S.form, t = S.tx.find(x => x.id === f?.t.id);
+    if (!t) return;
+    newForm(t);
+    S.form.origin = JSON.stringify([S.form.t, S.form.expr, S.form.fee, S.form.feeManual]);
+  },
   refund: async () => {
     if (dirty() && !await confirmBox('放棄修改的內容？', '這一筆的修改還沒有儲存，退款會用修改前的內容。', '放棄修改')) return;
     const f = S.form, t = S.tx.find(x => x.id === f?.t.id);
@@ -798,29 +839,29 @@ const act = {
   },
   untrip: () => { undoTrip(); S.form.skipTrip = true; $('#layer').innerHTML = ''; paintEntry(); },
   more: () => { document.activeElement?.blur(); S.form.more = true; paintEntry(); },
-  less: () => { S.form.more = false; paintEntry(); },
+  less: () => { if (S.form.badRatio != null) return toast('我的分攤要在 0 到 100 之間'); S.form.more = false; paintEntry(); },
   fee: () => { const f = S.form; f.fee = !f.fee; f.feeManual = null; paintEntry(); },
   save: saveForm,
   noop: () => {},
-  dueok: async v => {
+  dueok: single(async v => {
     const x = S.due[v], now = C.stamp();
     const t = { ...C.fixedTx(x.rule, x), '建立時間': now, '更新時間': now };
     if (!await askSame(t)) return;
     const items = await guard(null, t);
     if (items) await commit(items, '已入帳');
-  },
+  }),
   dueedit: v => {
     const x = S.due[v], t = C.fixedTx(x.rule, x);
     openDraft(t);
   },
-  boxok: async v => {
+  boxok: single(async v => {
     const x = S.box[v], now = C.stamp();
     if (!x || x.problems.length) return;
     const t = { ...x.t, '建立時間': now, '更新時間': now };
     if (!await askPay(t) || !await askSame(t)) return;
     const items = await guard(null, t);
     if (items) await commit(items, '已入帳');
-  },
+  }),
   boxedit: v => openDraft({ ...S.box[v].t }),
   boxskip: async v => {
     const { t } = S.box[v];
@@ -834,9 +875,8 @@ const act = {
     await commit([{ id: x.id, d: { ...C.fixedTx(x.rule, x), '建立時間': now, '更新時間': now, '已刪除': true } }], '已略過');
   },
   sort: v => {
-    const page = () => $('#drill > div:last-child'), top = page()?.scrollTop;
     S.sort = v;
-    if (S.drill.length) { paintDrill(); page().scrollTop = top; } else render();
+    if (S.drill.length) paintDrill(); else render();
   },
   statby: v => { S.statBy = v; render(); },
   statmode: v => { S.statMode = v; render(); },
@@ -888,17 +928,17 @@ document.addEventListener('click', e => {
 
 document.addEventListener('input', e => {
   const el = e.target, f = S.form;
-  if (el.id === 'q') { S.q = el.value; S.limit = 300; $('#result').innerHTML = resultView(); return; }
+  if (el.id === 'q') { S.q = el.value; paintResult(); return; }
   if (!f) return;
   if (el.dataset.t === '名稱' || el.dataset.t === '備註') f.t[el.dataset.t] = el.value;
   if (el.id === 'fee') { const n = number(el.value); f.feeManual = isNaN(n) ? null : C.round(n); paintSum(); }
-  if (el.id === 'ratio') { const n = number(el.value); if (n >= 0 && n <= 100) { f.t['我的比例'] = n / 100; paintSum(); } }
+  if (el.id === 'ratio') { const n = number(el.value); f.badRatio = n >= 0 && n <= 100 ? null : el.value; if (f.badRatio === null) { f.t['我的比例'] = n / 100; paintSum(); } }
   if (el.id === 'rate') { const n = number(el.value); f.t['匯率'] = n > 0 ? n : 1; paintSum(); }
 });
 
 document.addEventListener('change', e => {
   const el = e.target, f = S.form;
-  if (el.dataset.f) { S.filter[el.dataset.f] = el.value; S.limit = 300; $('#result').innerHTML = resultView(); if (el.type !== 'date') render(); return; }
+  if (el.dataset.f) { S.filter[el.dataset.f] = el.value; paintResult(); if (el.type !== 'date') render(); return; }
   if (!f || !el.dataset.t || el.dataset.t === '名稱' || el.dataset.t === '備註') return;
   const k = el.dataset.t;
   if (k === '日期') {
@@ -930,6 +970,7 @@ let hiddenOn = C.today();
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') { act.flushorder(); hiddenOn = C.today(); return; }
   if (S.date === hiddenOn && hiddenOn !== C.today()) { S.date = C.today(); S.mode = 'day'; } // 隔天回到 app 時跳到今天的明細
+  if (S.month === hiddenOn.slice(0, 7)) S.month = C.today().slice(0, 7); // 跨月時，公帳也跟到這個月
   if (S.form && !S.form.more && hiddenOn !== C.today()) paintEntry(); // 「今天」要改顯示成日期
   runSync();
 });
