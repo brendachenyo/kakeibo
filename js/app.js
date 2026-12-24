@@ -4,7 +4,7 @@ import { sync, post, validUrl, ERRORS } from './sync.js';
 import { icon } from './icons.js';
 import { setupManage } from './manage.js';
 
-const VERSION = '1.6.0'; // 與 sw.js 相同
+const VERSION = '1.7.0'; // 與 sw.js 相同
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const money = n => C.round(n).toLocaleString('en-US').replace('-', '−');
@@ -74,10 +74,10 @@ function toast(text) {
   el.textContent = text; el.classList.add('show');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
 }
-function confirmBox(title, text, yes, style = 'danger') {
+function confirmBox(title, text, yes, style = 'danger', no = '取消') {
   return new Promise(done => {
     $('#modal').innerHTML = `<div class="shade"><div class="sheet" role="alertdialog" aria-label="${esc(title)}"><div class="bar"><h2>${esc(title)}</h2></div>
-      <p style="padding:4px 6px">${esc(text)}</p><button class="btn ${style}" data-m="1">${esc(yes)}</button><button class="btn alt" data-m="">取消</button></div></div>`;
+      <p style="padding:4px 6px">${esc(text)}</p><button class="btn ${style}" data-m="1">${esc(yes)}</button><button class="btn alt" data-m="">${esc(no)}</button></div></div>`;
     $('#modal').onclick = e => {
       const b = e.target.closest('[data-m]');
       if (!b && !e.target.classList.contains('shade')) return;
@@ -390,6 +390,13 @@ async function commit(items, text) {
   await reload(); closeLayer(); render(); toast(text); runSync();
   return true;
 }
+/** 同一天已有同金額的帳就先提醒。回傳 true 表示可以存。 */
+async function askSame(t, old) {
+  const same = C.sameAs(S.tx, t, old);
+  if (!same.length) return true;
+  const list = same.slice(0, 3).map(x => `「${x['名稱'] || x['子類'] || x['大類']}」（${x['帳本']}，${x['付款人']}付）`).join('、');
+  return confirmBox('可能重複了', `${t['日期'].replaceAll('-', '/')} 已經有${same.length > 1 ? ` ${same.length} 筆` : '一筆'} ${money(t['總額'])}：${list}。確定要再存這一筆嗎？`, '不是重複，儲存', '', '回去看看');
+}
 /** 新增、修改、刪除碰到已結月份時先提醒。回傳要一起寫入的項目；按取消則回傳 null。 */
 async function guard(old, now) {
   const c = C.lockedChange(old, now, isSettled), items = [];
@@ -438,7 +445,7 @@ function moreView() {
 
 /* ---------- 記一筆 ---------- */
 
-function newForm(from) {
+function newForm(from, refund = false) {
   const date = C.today();
   const active = pays().filter(p => p['啟用']);
   if (!cats().some(c => c['啟用'] && c['類型'] === '支出' && c['大類'] === S.last.big)) S.last.big = '';
@@ -449,9 +456,10 @@ function newForm(from) {
       '日期': date, '類型': '支出', '帳本': S.last.book || '私帳', '付款人': '我', '大類': S.last.big || cats().find(c => c['類型'] === '支出' && c['啟用'])?.['大類'] || '',
       '子類': '', '旅程': '', '名稱': '', '幣別': 'TWD', '匯率': 1, '海外手續費': 0, '我的比例': 0.5, '付款方式': pay, '結算月份': '', '固定規則 id': '', '備註': '',
     };
+  if (from && t['付款方式'] && !active.some(p => p['名稱'] === t['付款方式'])) t['付款方式'] = ''; // 停用的付款方式不沿用，存檔時會提醒重選
   t.id = C.uuid();
   t['建立時間'] = '';
-  S.form = { t, isNew: true, expr: from ? String(from['原幣金額']) : '', ...feeState(t), lastPay: pay, autoTrip: '', skipTrip: !!from, more: false };
+  S.form = { t, isNew: true, expr: from ? String(from['原幣金額']) : '', ...feeState(t), lastPay: pay, autoTrip: '', skipTrip: !!from, more: false, refund };
   if (!from) applyTrip();
   openEntry();
 }
@@ -513,7 +521,7 @@ function paintEntry() {
   if (t['付款方式'] && !payList.includes(t['付款方式'])) payList.push(t['付款方式']);
   const d = t['日期'] === C.today() ? '今天' : t['日期'] === C.shift(C.today(), 'day', -1) ? '昨天' : t['日期'].slice(5).replace('-', '/');
   const extra = [f.fee && !inc, t['備註'], t['旅程'] && !f.autoTrip, t['幣別'] !== 'TWD', shared && t['我的比例'] !== 0.5].filter(Boolean).length;
-  $('#layer').innerHTML = `<section class="entry" role="dialog" aria-label="${f.isNew ? '記一筆' : '修改'}">
+  $('#layer').innerHTML = `<section class="entry" role="dialog" aria-label="${f.refund ? '記退款' : f.isNew ? '記一筆' : '修改'}">
     <div class="bar"><div class="side"><button class="icon-btn" data-a="close" aria-label="關閉">${icon('close')}</button></div>
       ${seg('type', [['支出', '支出'], ['收入', '收入']], t['類型'])}
       <div class="side">${f.isNew ? pill() : `<button class="icon-btn" data-a="copy" aria-label="複製一筆">${icon('copy')}</button><button class="icon-btn bad" data-a="delete" aria-label="刪除">${icon('trash')}</button>`}</div></div>
@@ -526,13 +534,14 @@ function paintEntry() {
     <div class="scroll" id="bigs">${bigs.map(c => `<button class="big ${c['大類'] === t['大類'] ? 'on' : ''}" data-a="big" data-v="${esc(c['大類'])}" aria-pressed="${c['大類'] === t['大類']}">
       <span class="badge" style="background:${/^#[0-9a-f]{3,8}$/i.test(c['顏色']) ? c['顏色'] : '#7b7f86'}">${icon(c['圖示'], 22)}</span>${esc(c['大類'])}</button>`).join('')}</div>
     <div class="subs">${subs.map(c => `<button class="chip ${c['子類'] === t['子類'] ? 'on' : ''}" data-a="sub" data-v="${esc(c['子類'])}" aria-pressed="${c['子類'] === t['子類']}">${esc(c['子類'])}</button>`).join('')}</div>
+    ${!f.isNew && C.canRefund(t) ? `<div class="opts"><button class="chip" data-a="refund">從這筆記退款</button></div>` : ''}
     <div class="opts"><label class="chip">${icon('calendar', 18)}<span>${d}</span><input class="over" type="date" data-t="日期" aria-label="日期" value="${t['日期']}" required></label>
       ${shared ? `<button class="chip" data-a="payer" aria-label="付款人，按一下切換">${icon('people', 18)}<span>${esc(t['付款人'])}付</span></button>` : ''}
       <label class="chip pay">${icon('card', 18)}<span>${esc(t['付款方式'] || '付款方式')}</span><select class="over" data-t="付款方式" aria-label="${inc ? '入帳方式' : '付款方式'}">${options(payList, t['付款方式'], '不記付款方式')}</select></label>
       <button class="chip ${extra ? 'on' : ''}" data-a="more">更多${extra ? ' ' + extra : ''}</button></div>
     <div class="pad">${['7', '8', '9', 'back', '4', '5', '6', '+', '1', '2', '3', '-', t['幣別'] === 'TWD' ? '00' : '.', '0'].map(k =>
     `<button data-a="key" data-v="${k}" class="${'back+-'.includes(k) ? 'op' : ''}" aria-label="${{ back: '刪除一個字', '+': '加', '-': '減' }[k] || k}">${k === 'back' ? icon('back2') : k === '-' ? '−' : k}</button>`).join('')}
-      <button class="save" data-a="save" style="grid-column:span 2">${f.isNew ? '儲存' : '儲存修改'}</button></div>
+      <button class="save" data-a="save" style="grid-column:span 2">${f.refund ? '儲存退款' : f.isNew ? '儲存' : '儲存修改'}</button></div>
     ${f.more ? extraView() : ''}</section>`;
   if (left !== undefined) $('#bigs').scrollLeft = left;
   else $('#bigs .on')?.scrollIntoView({ inline: 'center', block: 'nearest' });
@@ -578,21 +587,26 @@ async function saveForm() {
   if (!d['子類'] && cats().some(c => c['啟用'] && c['類型'] === d['類型'] && c['大類'] === d['大類'] && c['子類'])) return toast('請選子類');
   if (C.isAdvance(d) && d['子類'] === C.REPAY && d['總額'] > 0) return toast('還款要記負數，請先按「−」再輸入金額');
   if (d['幣別'] === 'USD' && f.t['匯率'] === 1) return toast('請到「更多」填匯率');
+  if (f.refund && d['類型'] === '支出' && d['總額'] > 0) return toast('退款要記負數，請先按「−」再輸入金額');
   saving = true;
   try {
+    const old = f.isNew ? null : S.tx.find(x => x.id === d.id);
+    if (d['類型'] === '支出' && d['付款人'] === '我' && !d['付款方式'] && !(old && !old['付款方式'])
+      && !await confirmBox('沒有選付款方式', '之後核對信用卡帳單時，會找不到這一筆。', '不記付款方式，直接儲存', '', '回去選')) return;
+    if (!await askSame(d, old)) return;
     const now = C.stamp();
     const t = { ...d, '建立時間': d['建立時間'] || now, '更新時間': now, '已刪除': false };
-    const items = await guard(f.isNew ? null : S.tx.find(x => x.id === t.id), t);
+    const items = await guard(old, t);
     if (!items) return;
     await DB.save(...items);
-    if (f.isNew && !f.fixed && d['類型'] === '支出' && !C.isAdvance(d)) { // 代墊不常記，不當成下次的預設
+    if (f.isNew && !f.fixed && !f.refund && d['類型'] === '支出' && !C.isAdvance(d)) { // 代墊不常記，不當成下次的預設
       S.last = { book: d['帳本'], pay: d['付款方式'] || f.lastPay, big: f.autoTrip ? S.last.big : d['大類'] };
       await DB.set('last', S.last);
     }
     if (f.isNew) { S.drill = []; S.tab = 'list'; S.date = d['日期']; }
     await reload();
     closeLayer(); render();
-    toast(f.isNew ? '已記下' : '已修改');
+    toast(f.refund ? '已記下退款' : f.isNew ? '已記下' : '已修改');
     runSync();
   } catch (e) { toast('沒有存成功：' + (e.message || e)); } finally { saving = false; }
 }
@@ -648,6 +662,13 @@ const act = {
   edit: v => { editForm(v); },
   close: async () => { if (dirty() && !await confirmBox('放棄輸入的內容？', '這一筆還沒有儲存。', '放棄')) return; closeLayer(); },
   copy: () => newForm(S.tx.find(x => x.id === S.form.t.id)),
+  refund: async () => {
+    if (dirty() && !await confirmBox('放棄修改的內容？', '這一筆的修改還沒有儲存，退款會用修改前的內容。', '放棄修改')) return;
+    const f = S.form, t = S.tx.find(x => x.id === f?.t.id);
+    if (!t) return;
+    newForm(C.refundOf(t, C.today()), true);
+    S.form.origin = JSON.stringify([S.form.t, S.form.expr, S.form.fee, S.form.feeManual]);
+  },
   delete: removeForm,
   key: v => {
     const f = S.form;
@@ -710,7 +731,10 @@ const act = {
   usual: v => {
     const t = S.form.t, x = C.frequent(S.tx).filter(y => !t['旅程'] || y['大類'] === '旅遊')[v];
     S.form.kept = null;
-    Object.assign(t, x); t['我的比例'] = 0.5; t['結算月份'] = '';
+    const now = t['付款方式'] || S.form.lastPay;
+    Object.assign(t, x); t['我的比例'] = 0.5;
+    if (t['付款人'] === '我' && !pays().some(p => p['啟用'] && p['名稱'] === t['付款方式'])) t['付款方式'] = now; // 舊帳沒記或已停用，用目前的
+    t['結算月份'] = '';
     $('#layer').innerHTML = ''; paintEntry();
   },
   untrip: () => { undoTrip(); S.form.skipTrip = true; $('#layer').innerHTML = ''; paintEntry(); },
@@ -721,7 +745,9 @@ const act = {
   noop: () => {},
   dueok: async v => {
     const x = S.due[v], now = C.stamp();
-    const items = await guard(null, { ...C.fixedTx(x.rule, x), '建立時間': now, '更新時間': now });
+    const t = { ...C.fixedTx(x.rule, x), '建立時間': now, '更新時間': now };
+    if (!await askSame(t)) return;
+    const items = await guard(null, t);
     if (items) await commit(items, '已入帳');
   },
   dueedit: v => {

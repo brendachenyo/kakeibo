@@ -103,6 +103,22 @@ export function frequent(list, max = 8) {
   return [...map.values()].filter(x => x.n > 1).sort((a, b) => b.n - a.n).slice(0, max).map(x => x.v);
 }
 
+/** 同一天、同類型、同總額的其他交易。修改時日期和總額都沒變就不用再提醒。 */
+export function sameAs(list, t, old = null) {
+  if (old && old['日期'] === t['日期'] && old['總額'] === t['總額']) return [];
+  return list.filter(x => x.id !== t.id && x['日期'] === t['日期'] && x['類型'] === t['類型'] && x['總額'] === t['總額']);
+}
+
+/** 由原本的支出產生退款：沿用帳本、付款人、比例、類別、旅程與付款方式，金額變負數，不含手續費。 */
+export function refundOf(t, date) {
+  const name = t['名稱'] || t['子類'] || t['大類'];
+  return complete({
+    ...t, '日期': date, '名稱': (name.endsWith('退款') ? name : name.slice(0, 198) + '退款'), '原幣金額': -t['原幣金額'], '海外手續費': 0,
+    '結算月份': t['帳本'] === '公帳' ? date.slice(0, 7) : '', '固定規則 id': '', '備註': `原本那筆：${t['日期'].replaceAll('-', '/')}`,
+  });
+}
+export const canRefund = t => t['類型'] === '支出' && t['總額'] > 0;
+
 export function tripOn(trips, date) {
   return trips.find(t => t['狀態'] !== '已結束' && t['開始日'] && t['結束日'] && t['開始日'] <= date && date <= t['結束日']) || null;
 }
