@@ -264,14 +264,41 @@ export function setupManage(app) {
   }
   document.addEventListener('change', e => { const k = e.target.dataset?.recon; if (k && e.target.value) { rec[k] = e.target.value; $('#recon').innerHTML = reconResult(); } });
   /* ---------- 帳單對帳：帳單有、帳上沒有的項目 ---------- */
-  const bill = { data: null, error: '', busy: false, showSkipped: false };
+  const bill = { data: null, error: '', busy: false, showSkipped: false, failed: false };
   const billRepaint = () => { if (S.drill.at(-1)?.bills && !S.form) paintDrill(); };
-  async function loadBills(month, marks) {
+  // 「不用記」先改畫面並存在手機（billMarks：帳單項目 → 變更），再到背景一起送出；送不出去會保留並重試
+  let marks = null, billTimer, billLine = Promise.resolve();
+  const loadMarks = async () => { marks ||= new Map(await DB.get('billMarks') || []); };
+  const withMarks = d => {
+    if (!d?.skipped) return d;
+    const set = new Set(d.skipped);
+    for (const [k, m] of marks) if (k.startsWith(d.month)) m['不用記'] ? set.add(k) : set.delete(k);
+    return { ...d, skipped: [...set] };
+  };
+  /** 一次只送一個請求。後端確認後才從手機移除；送出後又改過的會保留。 */
+  const sendBills = month => billLine = billLine.catch(() => {}).then(async () => {
+    const sent = [...marks.values()], out = await pullBills(month, sent);
+    if (!out.off) {
+      for (const m of sent) if (marks.get(m['帳單項目']) === m) marks.delete(m['帳單項目']);
+      await DB.set('billMarks', [...marks]);
+    }
+    bill.failed = false;
+    return out;
+  });
+  async function flushMarks() {
+    if (!marks.size) return;
+    const was = bill.failed;
+    try { await sendBills(bill.data?.month || ''); } catch { bill.failed = true; clearTimeout(billTimer); billTimer = setTimeout(flushMarks, 30000); }
+    if (was !== bill.failed) billRepaint();
+  }
+  async function loadBills(month) {
     if (bill.busy) return;
     bill.busy = true; bill.error = ''; billRepaint();
-    try { bill.data = await pullBills(month, marks); } catch (e) { bill.error = ERRORS[e.message] || e.detail || e.message; }
+    try { await loadMarks(); const out = await sendBills(month); bill.data = withMarks(out); } catch (e) { bill.error = ERRORS[e.message] || e.detail || e.message; }
     bill.busy = false; billRepaint();
   }
+  let hits = {}; // 帳和帳單都沒變就不用重新比對
+  const billHits = rows => (hits.rows === rows && hits.tx === S.tx ? hits : hits = { rows, tx: S.tx, map: C.matchBills(rows, S.tx) }).map;
   const billMonth = m => `${m.slice(0, 4)} 年 ${Number(m.slice(5))} 月`;
   function billsPage() {
     const d = bill.data;
@@ -279,7 +306,7 @@ export function setupManage(app) {
     if (!d) return error || '<div class="empty"><p>讀取帳單中⋯</p></div>';
     if (d.off) return '<div class="empty"><p>還沒有連接刷卡明細。</p><p class="small">請到 Apps Script 執行 setup。</p></div>';
     if (!d.months.length) return '<div class="empty"><p>刷卡明細裡沒有帳單</p></div>';
-    const skipped = new Set(d.skipped), hit = C.matchBills(d.rows, S.tx);
+    const skipped = new Set(d.skipped), hit = billHits(d.rows);
     const none = d.rows.filter(r => !hit.has(r.key) && !skipped.has(r.key)).sort((a, b) => a.date < b.date ? 1 : -1), bank = none.filter(C.isBankItem);
     bill.left = none.filter(r => !C.isBankItem(r));
     bill.gone = d.rows.filter(r => skipped.has(r.key));
@@ -288,13 +315,19 @@ export function setupManage(app) {
     return `<label class="field"><span>帳單月份</span><select id="bill-month" ${off}>${options(d.months.map(m => [m, billMonth(m)]), d.month)}</select></label>${error}
       <div class="totals" id="bill-sum" style="margin:14px 0 6px"><div><span class="mute small">帳上沒有</span><b class="num">${bill.left.length}</b></div><div><span class="mute small">對得到</span><b class="num">${matched}</b></div><div><span class="mute small">不用記</span><b class="num">${bill.gone.length}</b></div></div>
       <p class="mute small" style="padding:0 4px 10px">用金額和相近日期比對。幾筆合併記成一筆、分期，或金額記得不一樣時，也會列在這裡。</p>
+      ${bill.failed && marks.size ? `<p class="bad small" id="bill-wait" style="padding:0 4px 10px">有 ${marks.size} 筆「不用記」還沒存到雲端，會自動重試。</p>` : ''}
       ${d.broken ? `<p class="bad small" style="padding:0 4px 10px">刷卡明細有 ${d.broken} 列的日期或金額看不懂，沒有列入。</p>` : ''}
-      ${bill.left.length ? `<div class="card" id="bill-left">${bill.left.map((r, i) => `<div class="due-row">${line(r)}<div class="two"><button class="btn alt" style="margin:0" data-a="billskip" data-v="${i}" ${off}>不用記</button><button class="btn" style="margin:0" data-a="billadd" data-v="${i}">補記</button></div></div>`).join('')}</div>` : '<div class="empty"><p>這一期都對得到</p></div>'}
+      ${bill.left.length ? `<div class="card" id="bill-left">${bill.left.map((r, i) => `<div class="due-row">${line(r)}<div class="two"><button class="btn alt" style="margin:0" data-a="billskip" data-v="${i}">不用記</button><button class="btn" style="margin:0" data-a="billadd" data-v="${i}">補記</button></div></div>`).join('')}</div>` : '<div class="empty"><p>這一期都對得到</p></div>'}
       ${bank.length ? `<details class="card" id="bill-bank"><summary style="min-height:44px;display:flex;align-items:center;cursor:pointer">海外服務費與刷卡回饋 ${bank.length} 筆，合計 ${money(bank.reduce((s, r) => s + r.amount, 0))}（點開查看）</summary>${bank.map(line).join('')}</details>` : ''}
       ${bill.gone.length ? `<button class="btn alt" data-a="billshow">${bill.showSkipped ? '收起' : '查看'}不用記的 ${bill.gone.length} 筆</button>` : ''}
-      ${bill.showSkipped && bill.gone.length ? `<div class="card" id="bill-gone">${bill.gone.map((r, i) => `<div class="due-row">${line(r)}<button class="btn alt" style="margin:0" data-a="billback" data-v="${i}" ${off}>恢復</button></div>`).join('')}</div>` : ''}`;
+      ${bill.showSkipped && bill.gone.length ? `<div class="card" id="bill-gone">${bill.gone.map((r, i) => `<div class="due-row">${line(r)}<button class="btn alt" style="margin:0" data-a="billback" data-v="${i}">恢復</button></div>`).join('')}</div>` : ''}`;
   }
-  const billMark = (r, on) => loadBills(bill.data.month, [{ '帳單項目': r.key, '不用記': on, '更新時間': C.stamp() }]);
+  async function billMark(r, on) {
+    marks.set(r.key, { '帳單項目': r.key, '不用記': on, '更新時間': C.stamp() });
+    bill.data = withMarks(bill.data); billRepaint();
+    await DB.set('billMarks', [...marks]);
+    clearTimeout(billTimer); billTimer = setTimeout(flushMarks, 1500); // 連續按時合併成一次
+  }
   document.addEventListener('change', e => { if (e.target.id === 'bill-month') loadBills(e.target.value); });
   const COLS = ['id', '日期', '類型', '帳本', '付款人', '大類', '子類', '旅程', '名稱', '幣別', '原幣金額', '匯率', '台幣金額', '海外手續費', '總額', '我的比例', '付款方式', '結算月份', '固定規則 id', '備註', '建立時間', '更新時間'];
   function exportCsv() {

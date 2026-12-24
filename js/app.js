@@ -4,7 +4,7 @@ import { sync, post, pullInbox, validUrl, ERRORS } from './sync.js';
 import { icon } from './icons.js';
 import { setupManage } from './manage.js';
 
-const VERSION = '1.8.0'; // 與 sw.js 相同
+const VERSION = '1.8.1'; // 與 sw.js 相同
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const money = n => C.round(n).toLocaleString('en-US').replace('-', '−');
@@ -43,9 +43,10 @@ const trips = () => S.meta?.['旅程'] || [];
 /** 收件匣讀取失敗不影響記帳的同步狀態，只在收件匣的位置顯示原因。 */
 let inboxAt = 0;
 async function checkInbox(now) {
-  if (!now && !S.inboxSkip.length && Date.now() - inboxAt < 60000) return;
+  if (!now && !S.inboxSkip.length && Date.now() - inboxAt < 60000) return false;
   inboxAt = Date.now();
   try { await pullInbox(); S.inboxError = ''; } catch (e) { S.inboxError = ERRORS[e.message] || e.detail || e.message; }
+  return true;
 }
 async function runSync(manual) {
   if (!S.cfg) return;
@@ -53,13 +54,16 @@ async function runSync(manual) {
   try {
     await sync();
     S.error = S.detail = '';
-    await checkInbox(manual);
     if (manual) toast('已同步');
   } catch (e) {
     S.error = ERRORS[e.message] || '同步失敗：' + (e.detail || e.message);
     if (manual) toast(S.error);
   }
   S.busy = false;
+  await refreshView();
+  if (!S.error) checkInbox(manual).then(read => read && refreshView()).catch(() => {}); // 在背景讀，不讓「已同步」和其他動作等收件匣
+}
+async function refreshView() {
   await reload();
   // 正在輸入時不重畫底下的畫面，以免打斷搜尋或表單
   if (document.activeElement?.closest?.('#app input, #app select')) paintPill(); else { render(); if (S.drill.length && !S.form && $('#drill') && !$('#drill input:focus')) paintDrill(); }
@@ -543,7 +547,7 @@ function paintEntry() {
   const usable = cats().filter(c => c['類型'] === t['類型'] && (c['啟用'] || c['大類'] === t['大類'] && c['子類'] === t['子類']));
   const bigs = [...new Map(usable.map(c => [c['大類'], c])).values()];
   const subs = usable.filter(c => c['大類'] === t['大類'] && c['子類']);
-  const usual = f.isNew && !inc ? C.frequent(S.tx).filter(x => !t['旅程'] || x['大類'] === '旅遊') : [];
+  const usual = f.isNew && !inc ? usualList() : [];
   const payList = pays().filter(p => p['啟用'] || p['名稱'] === t['付款方式']).map(p => p['名稱']);
   if (t['付款方式'] && !payList.includes(t['付款方式'])) payList.push(t['付款方式']);
   const d = t['日期'] === C.today() ? '今天' : t['日期'] === C.shift(C.today(), 'day', -1) ? '昨天' : t['日期'].slice(5).replace('-', '/');
@@ -557,7 +561,7 @@ function paintEntry() {
     <div class="name"><input data-t="名稱" maxlength="200" enterkeyhint="done" placeholder="名稱（可空白）" aria-label="名稱" value="${esc(t['名稱'])}">
       ${inc ? '' : seg('book', [['私帳', '私帳'], ['公帳', '公帳']], t['帳本'])}</div>
     ${f.autoTrip ? `<div class="trip"><span>旅程：${esc(f.autoTrip)}</span><button data-a="untrip">不是旅程花費</button></div>` : ''}
-    ${usual.length ? `<div class="scroll" aria-label="常用">${usual.map((x, i) => `<button class="chip" data-a="usual" data-v="${i}">${esc(x['名稱'] || x['子類'] || x['大類'])}<span class="mute small">${esc(x['帳本'])}</span></button>`).join('')}</div>` : ''}
+    ${usual.length ? `<div class="scroll" aria-label="常用">${usual.map((x, i) => `<button class="chip" data-a="usual" data-v="${i}">${esc(!f.fixed && x['名稱'] || x['子類'] || x['大類'])}<span class="mute small">${esc(x['帳本'])}</span></button>`).join('')}</div>` : ''}
     <div class="scroll" id="bigs">${bigs.map(c => `<button class="big ${c['大類'] === t['大類'] ? 'on' : ''}" data-a="big" data-v="${esc(c['大類'])}" aria-pressed="${c['大類'] === t['大類']}">
       <span class="badge" style="background:${/^#[0-9a-f]{3,8}$/i.test(c['顏色']) ? c['顏色'] : '#7b7f86'}">${icon(c['圖示'], 22)}</span>${esc(c['大類'])}</button>`).join('')}</div>
     <div class="subs">${subs.map(c => `<button class="chip ${c['子類'] === t['子類'] ? 'on' : ''}" data-a="sub" data-v="${esc(c['子類'])}" aria-pressed="${c['子類'] === t['子類']}">${esc(c['子類'])}</button>`).join('')}</div>
@@ -575,6 +579,12 @@ function paintEntry() {
   paintSum();
 }
 
+/** 常用組合。補記帳單、收件匣、固定收支時（fixed）只用來選帳本和類別，所以相同的只留一個。 */
+function usualList() {
+  const { t, fixed } = S.form, list = C.frequent(S.tx).filter(x => !t['旅程'] || x['大類'] === '旅遊');
+  const key = x => JSON.stringify([x['帳本'], x['大類'], x['子類']]);
+  return fixed ? [...new Map(list.map(x => [key(x), x])).values()] : list;
+}
 function extraView() {
   const f = S.form, t = f.t, inc = t['類型'] === '收入', shared = t['帳本'] === '公帳', d = draft();
   return `<div class="shade" data-a="less"><div class="sheet" data-a="noop"><div class="bar"><h2>更多</h2><button data-a="less">完成</button></div>
@@ -755,7 +765,12 @@ const act = {
     paintEntry();
   },
   usual: v => {
-    const t = S.form.t, x = C.frequent(S.tx).filter(y => !t['旅程'] || y['大類'] === '旅遊')[v];
+    const t = S.form.t, x = usualList()[v];
+    if (S.form.fixed) { // 帶入的名稱、付款人與卡別都保留
+      if (t['帳本'] !== x['帳本']) act.book(x['帳本']);
+      if (t['帳本'] === x['帳本']) { act.big(x['大類']); t['子類'] = x['子類']; }
+      return paintEntry();
+    }
     S.form.kept = null;
     const now = t['付款方式'] || S.form.lastPay;
     Object.assign(t, x); t['我的比例'] = 0.5;
