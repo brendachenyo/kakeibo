@@ -4,7 +4,7 @@ import { sync, post, pullInbox, validUrl, ERRORS } from './sync.js';
 import { icon } from './icons.js';
 import { setupManage } from './manage.js';
 
-const VERSION = '1.9.1'; // 與 sw.js 相同
+const VERSION = '1.10.0'; // 與 sw.js 相同
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const money = n => C.round(n).toLocaleString('en-US').replace('-', '−');
@@ -13,7 +13,7 @@ const EMPTY_FILTER = { book: '', payer: '', big: '', trip: '', pay: '', from: ''
 const S = {
   cfg: null, meta: null, tx: [], recs: [], last: {}, lastSync: 0, skipped: 0,
   tab: 'list', mode: 'day', date: C.today(), q: '', filter: { ...EMPTY_FILTER }, filterOpen: false, limit: 300,
-  order: {}, months: {}, month: C.today().slice(0, 7), statBy: 'mine', statMode: 'month', drill: [],
+  order: {}, months: {}, month: C.today().slice(0, 7), statBy: 'mine', statMode: 'month', sort: 'date', drill: [],
   form: null, busy: false, error: '', detail: '', update: false,
 };
 
@@ -188,6 +188,9 @@ function listView() {
 const colorOf = c => /^#[0-9a-f]{3,8}$/i.test(c?.['顏色']) ? c['顏色'] : '#7b7f86';
 const badge = c => `<span class="badge" style="background:${colorOf(c)}">${icon(c?.['圖示'], 22)}</span>`;
 const newest = (a, b) => a['日期'] !== b['日期'] ? (a['日期'] < b['日期'] ? 1 : -1) : a['建立時間'] < b['建立時間'] ? 1 : -1;
+/** 依目前選的排序：日期新到舊，或金額大到小（退款是負數，排最後）。 */
+const sorted = (list, amount = t => t['總額']) => [...list].sort((a, b) => (S.sort === 'amount' && amount(b) - amount(a)) || newest(a, b));
+const sortView = n => `<div class="day sort"><span>明細 ${n} 筆</span>${n > 1 ? seg('sort', [['date', '按日期'], ['amount', '按金額']], S.sort) : ''}</div>`;
 /** 交易列。mine 為真時顯示我的負擔，否則顯示總額。 */
 function rowsView(list, { mine = false, date = false } = {}) {
   const wait = new Set(S.recs.filter(r => r.p).map(r => r.id));
@@ -284,14 +287,14 @@ const amountOf = d => t => (d.net && t['類型'] === '支出' ? -1 : 1) * (d.min
 const keyOf = by => by === 'line' ? C.lineOf : t => t[by];
 function paintDrill() {
   if (S.drill.at(-1).view) { paintPage(); return; }
-  const d = S.drill.at(-1), list = d.pick().sort(newest), amount = amountOf(d);
+  const d = S.drill.at(-1), list = sorted(d.pick(), d.mine ? C.mineOf : undefined), amount = amountOf(d);
   const sum = list.reduce((s, t) => s + amount(t), 0);
   const groups = d.by ? C.group(list, keyOf(d.by), amount) : [];
   d.names = groups.map(g => g.name);
   $('#layer').innerHTML = `<section class="entry" id="drill" role="dialog" aria-label="${esc(d.title)}"><div class="bar"><button class="icon-btn" data-a="back" aria-label="返回">${icon('left')}</button><div style="text-align:center;min-width:0;padding:4px 0 8px"><h1 style="font-size:18px">${esc(d.title)}</h1>${d.when ? `<div class="mute small when">${d.when}</div>` : ''}</div><span style="width:44px"></span></div>
     <div style="flex:1;overflow-y:auto;padding:0 4px 24px"><div class="totals" style="grid-template-columns:1fr 1fr"><div><span class="mute small">${d.label || (d.net ? '結餘' : d.mine ? '我的部分' : '總額')}</span><b class="num">${money(sum)}</b></div><div><span class="mute small">筆數</span><b class="num">${list.length}</b></div></div>
     <div style="height:12px"></div>${groups.length > 1 || d.by === '大類' ? groupsView(groups, sum, 'deeper') + '<div style="height:12px"></div>' : ''}
-    ${list.length ? rowsView(list, { mine: d.mine, date: true }) : '<div class="empty"><p>沒有交易</p></div>'}</div></section>`;
+    ${list.length ? sortView(list.length) + rowsView(list, { mine: d.mine, date: true }) : '<div class="empty"><p>沒有交易</p></div>'}</div></section>`;
 }
 
 /** 「更多」裡的各個頁面，和點數字的頁面共用返回順序。 */
@@ -328,8 +331,8 @@ function sharedView() {
     <p class="mute small" style="padding:8px 4px 0">${p}負擔 ${exact(x.burden)} − ${p}先付 ${x.paid < 0 ? `(${exact(x.paid)})` : exact(x.paid)}${x.adjust ? ` ${x.adjust > 0 ? '+' : '−'} 調整 ${exact(Math.abs(x.adjust))}` : ''} = ${exact(x.burden - x.paid + x.adjust)}</p>
     ${x.changed ? '<p class="small" style="padding:6px 4px 0">結算後有修改過這個月的公帳。上面是結算當時的數字，差額已放進後面的月份。</p>' : ''}
     <div class="two"><button class="btn alt" data-a="summary">複製摘要</button><button class="btn" data-a="settle">${x.done ? '修改轉帳紀錄' : '結算這個月'}</button></div>
-    <div class="day"><span>明細</span><span>${x.list.length} 筆</span></div>
-    ${x.list.length ? rowsView([...x.list].sort(newest), { date: true }) : '<div class="empty"><p>這個月沒有公帳</p></div>'}
+    ${sortView(x.list.length)}
+    ${x.list.length ? rowsView(sorted(x.list), { date: true }) : '<div class="empty"><p>這個月沒有公帳</p></div>'}
     ${x.done ? '<button class="btn danger" data-a="reopen">取消結算</button>' : ''}`;
 }
 
@@ -829,6 +832,11 @@ const act = {
     const x = S.due[v], now = C.stamp();
     if (!await confirmBox('略過這一期？', `${x.rule['名稱']}　${x.date.replaceAll('-', '/')}。這一期不會入帳，也不會再出現。`, '略過')) return;
     await commit([{ id: x.id, d: { ...C.fixedTx(x.rule, x), '建立時間': now, '更新時間': now, '已刪除': true } }], '已略過');
+  },
+  sort: v => {
+    const page = () => $('#drill > div:last-child'), top = page()?.scrollTop;
+    S.sort = v;
+    if (S.drill.length) { paintDrill(); page().scrollTop = top; } else render();
   },
   statby: v => { S.statBy = v; render(); },
   statmode: v => { S.statMode = v; render(); },

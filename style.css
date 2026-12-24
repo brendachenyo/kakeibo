@@ -51,6 +51,8 @@ nav .add { color: var(--on-main); background: var(--main); border-radius: 14px; 
 .totals { display: grid; grid-template-columns: 1fr 1fr 1fr; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 4px; text-align: center; }
 .totals b { display: block; font-size: 18px; }
 .day { display: flex; justify-content: space-between; padding: 18px 4px 6px; font-size: 14px; color: var(--mute); }
+.day.sort { align-items: center; padding-top: 10px; }
+.day.sort .seg { min-width: 176px; color: var(--ink); }
 .rows { background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
 .row { width: 100%; display: flex; align-items: center; gap: 12px; padding: 10px 12px; text-align: left; min-height: 60px; }
 .row + .row { border-top: 1px solid var(--line); }
