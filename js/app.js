@@ -4,7 +4,7 @@ import { sync, post, pullInbox, validUrl, ERRORS } from './sync.js';
 import { icon } from './icons.js';
 import { setupManage } from './manage.js';
 
-const VERSION = '1.9.0'; // 與 sw.js 相同
+const VERSION = '1.9.1'; // 與 sw.js 相同
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const money = n => C.round(n).toLocaleString('en-US').replace('-', '−');
@@ -12,7 +12,7 @@ const EMPTY_FILTER = { book: '', payer: '', big: '', trip: '', pay: '', from: ''
 
 const S = {
   cfg: null, meta: null, tx: [], recs: [], last: {}, lastSync: 0, skipped: 0,
-  tab: 'list', mode: 'month', date: C.today(), q: '', filter: { ...EMPTY_FILTER }, filterOpen: false, limit: 300,
+  tab: 'list', mode: 'day', date: C.today(), q: '', filter: { ...EMPTY_FILTER }, filterOpen: false, limit: 300,
   order: {}, months: {}, month: C.today().slice(0, 7), statBy: 'mine', statMode: 'month', drill: [],
   form: null, busy: false, error: '', detail: '', update: false,
 };
@@ -921,7 +921,7 @@ document.addEventListener('keydown', e => {
 let hiddenOn = C.today();
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') { act.flushorder(); hiddenOn = C.today(); return; }
-  if (S.date === hiddenOn && hiddenOn !== C.today()) S.date = C.today(); // 隔天回到 app 時跳到今天
+  if (S.date === hiddenOn && hiddenOn !== C.today()) { S.date = C.today(); S.mode = 'day'; } // 隔天回到 app 時跳到今天的明細
   if (S.form && !S.form.more && hiddenOn !== C.today()) paintEntry(); // 「今天」要改顯示成日期
   runSync();
 });
