@@ -67,17 +67,33 @@ export function complete(t) {
 export function myShare(t) { return t['總額'] * t['我的比例']; }
 export function partnerShare(t) { return t['總額'] - myShare(t); }
 
+/* 代墊：先幫別人付、之後會收回的錢。記私帳，不算進支出；子類「還款」記負數，其他子類都是墊付（店家退款也是負數）。 */
+export const ADVANCE = '代墊', REPAY = '還款', ADVANCE_SUBS = ['墊付', REPAY];
+export const isAdvance = t => t['類型'] === '支出' && t['帳本'] === '私帳' && t['大類'] === ADVANCE;
+/** paid 墊付總額、back 已還（正數）、left 還沒收回。 */
+export function advances(list) {
+  let paid = 0, back = 0;
+  for (const t of list) if (isAdvance(t)) t['子類'] === REPAY ? back -= t['總額'] : paid += t['總額'];
+  return { paid, back, left: paid - back };
+}
+/** 旅程合計：all 是整趟實際花掉的錢，含墊付、不扣還款；mine 是我的負擔，不含代墊。 */
+export function tripSum(list) {
+  const own = list.filter(t => t['類型'] === '支出' && !isAdvance(t)), adv = advances(list);
+  return { ...adv, all: own.reduce((s, t) => s + t['總額'], 0) + adv.paid, mine: own.reduce((s, t) => s + mineOf(t), 0) };
+}
+
+/** 支出不含代墊；代墊另外放在 advance（墊付減還款）。 */
 export function sums(list) {
   let out = 0, income = 0;
-  for (const t of list) t['類型'] === '收入' ? income += t['總額'] : out += t['總額'];
-  return { out, income };
+  for (const t of list) t['類型'] === '收入' ? income += t['總額'] : isAdvance(t) || (out += t['總額']);
+  return { out, income, advance: advances(list).left };
 }
 
 /** 最近常記的組合：從最近 200 筆支出找出現兩次以上的。 */
 export function frequent(list, max = 8) {
   const keys = ['帳本', '付款人', '大類', '子類', '名稱', '付款方式'];
   const map = new Map();
-  [...list].filter(t => t['類型'] === '支出')
+  [...list].filter(t => t['類型'] === '支出' && !isAdvance(t))
     .sort((a, b) => a['建立時間'] < b['建立時間'] ? 1 : -1).slice(0, 200)
     .forEach(t => {
       const k = JSON.stringify(keys.map(c => t[c]));

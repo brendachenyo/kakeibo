@@ -74,14 +74,17 @@ export function setupManage(app) {
   /* ---------- 旅程 ---------- */
   const tripList = () => [...trips()].sort((a, b) => a['開始日'] < b['開始日'] ? 1 : -1);
   const tripsPage = () => list(tripList().map((t, i) => {
-    const sum = S.tx.filter(x => x['旅程'] === t['名稱']).reduce((s, x) => s + x['總額'], 0);
+    const sum = C.tripSum(S.tx.filter(x => x['旅程'] === t['名稱'])).all;
     return `<button class="row" data-a="trip" data-v="${i}"><span class="mid"><span>${esc(t['名稱'])}</span><span class="mute small num">${esc(t['開始日'].replaceAll('-', '/'))} 到 ${esc(t['結束日'].replaceAll('-', '/'))}${t['狀態'] === '已結束' ? '・已結束' : ''}</span></span><span class="amt num">${money(sum)}</span></button>`;
   }).join('')) + '<p class="mute small" style="padding:8px 4px">今天落在旅程期間時，記一筆會自動帶入旅程。</p>';
+  const partOf = t => C.isAdvance(t) ? C.ADVANCE : t['子類'] || t['大類'];
   function tripPage(name) {
     const all = S.tx.filter(t => t['旅程'] === name && t['類型'] === '支出').sort(newest);
-    const groups = C.group(all, t => t['子類'] || t['大類'], t => t['總額']);
-    return `<div class="totals" style="grid-template-columns:1fr 1fr"><div><span class="mute small">整趟總額</span><b class="num">${money(all.reduce((s, t) => s + t['總額'], 0))}</b></div>
-      <div><span class="mute small">我的負擔</span><b class="num">${money(all.reduce((s, t) => s + C.mineOf(t), 0))}</b></div></div>
+    const x = C.tripSum(all), adv = all.some(C.isAdvance), groups = C.group(all.filter(t => !(C.isAdvance(t) && t['子類'] === C.REPAY)), partOf, t => t['總額']);
+    return `<div class="totals" style="grid-template-columns:1fr 1fr"><div><span class="mute small">整趟總額</span><b class="num">${money(x.all)}</b></div>
+      <div><span class="mute small">我的負擔</span><b class="num">${money(x.mine)}</b></div></div>
+      ${adv ? `<div class="totals" id="adv" style="margin-top:10px">${[['代墊總額', x.paid], ['已還', x.back], ['未收回', x.left]].map(([k, v]) => `<button data-a="trippart" data-v="${C.ADVANCE}"><span class="mute small">${k}</span><b class="num">${money(v)}</b></button>`).join('')}</div>
+      <p class="mute small" style="padding:6px 4px 10px">整趟總額包含代墊，收到還款也不會變少。我的負擔不含代墊。</p>` : ''}
       ${groups.length ? `<div class="card" style="padding:4px 16px">${groups.map(g => `<button class="line" data-a="trippart" data-v="${esc(g.name)}"><span>${esc(g.name)}</span><b class="num">${money(g.sum)}</b></button>`).join('')}</div>` : ''}
       <div style="height:12px"></div>${all.length ? rowsView(all, { date: true }) : '<div class="empty"><p>還沒有這趟旅程的花費</p></div>'}`;
   }
@@ -126,7 +129,8 @@ export function setupManage(app) {
   const catsPage = () => seg('catkind', [['支出', '支出'], ['收入', '收入']], kind) + '<div style="height:12px"></div>' + list(bigs().map((c, i, a) => {
     const on = c.subs.some(x => x['啟用']), names = c.subs.filter(x => x['啟用'] && x['子類']).map(x => x['子類']).join('、');
     return `<div class="item ${on ? '' : 'off'}"><button class="row" data-a="cat" data-v="${i}">${badge(c)}<span class="mid"><span>${esc(c['大類'])}</span><span class="mute small">${on ? esc(names) : '停用'}</span></span></button>${arrows('catmove', i, a.length)}</div>`;
-  }).join(''));
+  }).join('')) + (kind === '支出' && lackAdvance().length ? '<div class="card"><h2>代墊</h2><p>幫別人先付、之後會收回的錢。不算進支出，旅程頁會列出還有多少沒收回。</p><button class="btn" data-a="advancenew">新增「代墊」類別</button></div>' : '');
+  const lackAdvance = () => C.ADVANCE_SUBS.filter(s => !cats().some(c => c['類型'] === '支出' && c['大類'] === C.ADVANCE && c['子類'] === s));
   const subsOf = big => cats().filter(c => c['類型'] === kind && c['大類'] === big && c['子類']);
   const catPage = big => list(subsOf(big).map((c, i, a) => `<div class="item ${c['啟用'] ? '' : 'off'}"><button class="row" data-a="subcat" data-v="${i}"><span class="mid"><span>${esc(c['子類'])}</span>${c['啟用'] ? '' : '<span class="mute small">停用</span>'}</span></button>${arrows('submove', i, a.length)}</div>`).join(''))
     + '<div class="two"><button class="btn alt" data-a="bigedit">修改大類</button><button class="btn" data-a="subnew">新增子類</button></div>';
@@ -134,8 +138,8 @@ export function setupManage(app) {
   const renumber = ordered => rows => rows.map(r => ({ ...r, '排序': ordered.findIndex(x => same(x, r)) + 1 }));
   function editBig(big) {
     const c = big ? cats().find(x => x['類型'] === kind && x['大類'] === big) : { '大類': '', '圖示': 'dots', '顏色': COLORS[0] };
-    const mine = x => x['類型'] === kind && x['大類'] === big, on = big ? cats().some(x => mine(x) && x['啟用']) : true, locked = big === '旅遊' && kind === '支出';
-    open(big ? '修改大類' : '新增大類', `${field('名稱', 'name', c['大類'], 'maxlength="50"' + (locked ? ' readonly' : ''))}${locked ? '<p class="mute small">「旅遊」用於計算，不能改名或停用。</p>' : select('狀態', 'on', ONOFF, on ? '1' : '')}
+    const mine = x => x['類型'] === kind && x['大類'] === big, on = big ? cats().some(x => mine(x) && x['啟用']) : true, locked = ['旅遊', C.ADVANCE].includes(big) && kind === '支出';
+    open(big ? '修改大類' : '新增大類', `${field('名稱', 'name', c['大類'], 'maxlength="50"' + (locked ? ' readonly' : ''))}${locked ? '<p class="mute small">「' + esc(big) + '」用於計算，不能改名或停用。</p>' : select('狀態', 'on', ONOFF, on ? '1' : '')}
       <div class="field"><span>圖示</span><div class="picks">${CHOICES.map(k => `<label>${icon(k)}<input type="radio" name="m-icon" value="${k}" aria-label="圖示 ${k}" ${k === c['圖示'] ? 'checked' : ''}></label>`).join('')}</div></div>
       <div class="field"><span>顏色</span><div class="picks">${COLORS.map(k => `<label><i style="background:${k}"></i><input type="radio" name="m-color" value="${k}" aria-label="顏色 ${k}" ${k === c['顏色'] ? 'checked' : ''}></label>`).join('')}</div></div>${save}${big && !locked ? remove : ''}`, {
       save: () => {
@@ -151,6 +155,7 @@ export function setupManage(app) {
     });
   }
   function editSub(big, old) {
+    if (old && kind === '支出' && big === C.ADVANCE && C.ADVANCE_SUBS.includes(old['子類'])) return toast(`「${old['子類']}」用於計算，不能修改`);
     open(old ? '修改子類' : '新增子類', `${field('名稱', 'name', old?.['子類'] || '', 'maxlength="50"')}${old ? select('狀態', 'on', ONOFF, old['啟用'] ? '1' : '') : ''}${save}${old ? remove : ''}`, {
       save: () => {
         const name = val('name');
@@ -221,6 +226,7 @@ export function setupManage(app) {
     if (!d['金額'] || d['金額'] % 1) return say('請填整數金額');
     if (!d['大類']) return say('請選大類');
     if ($('#m-sub') && !d['子類'] && !(before && before['大類'] === d['大類'] && !before['子類'])) return say('請選子類');
+    if (d['類型'] === '支出' && d['大類'] === C.ADVANCE && d['帳本'] === '公帳') return say('代墊固定記私帳');
     if (!d['開始日']) return say('請選開始日');
     if (d['結束日'] && d['結束日'] < d['開始日']) return say('結束日不能早於開始日');
     if (!(d['總期數'] >= 0) || d['總期數'] % 1) return say('總期數要是整數');
@@ -276,7 +282,7 @@ export function setupManage(app) {
     trips: () => openDrill({ title: '旅程', view: tripsPage, button: ['tripnew', '新增'] }),
     trip: v => act.tripopen(tripList()[v]['名稱']),
     tripopen: name => { const d = { title: name, trip: name, view: () => tripPage(d.trip), button: ['tripedit', '修改'] }; openDrill(d); },
-    trippart: v => { const name = top().trip; openDrill({ title: v, pick: () => S.tx.filter(t => t['旅程'] === name && t['類型'] === '支出' && (t['子類'] || t['大類']) === v) }); },
+    trippart: v => { const name = top().trip; openDrill({ title: v, label: v === C.ADVANCE ? '未收回' : '', pick: () => S.tx.filter(t => t['旅程'] === name && t['類型'] === '支出' && partOf(t) === v) }); },
     tripnew: () => editTrip(null),
     tripedit: () => editTrip(trips().find(t => t['名稱'] === top().trip)),
     pays: () => openDrill({ title: '付款方式', view: paysPage, button: ['paynew', '新增'] }),
@@ -289,6 +295,10 @@ export function setupManage(app) {
     cat: v => { const big = bigs()[v]['大類'], d = { title: big, big, view: () => catPage(d.big) }; openDrill(d); },
     catmove: v => { const [i, d] = step(v), other = cats().filter(c => c['類型'] !== kind); reorder('類別', renumber([...move(bigs(), i, d).flatMap(b => b.subs), ...other])); },
     bignew: () => editBig(''),
+    advancenew: () => write('類別', rows => {
+      const old = rows.find(x => x['類型'] === '支出' && x['大類'] === C.ADVANCE), last = Math.max(0, ...rows.map(x => x['排序']));
+      return [...rows, ...lackAdvance().map((s, i) => ({ ...(old || { '圖示': 'wallet', '顏色': '#5a6f85' }), '大類': C.ADVANCE, '子類': s, '類型': '支出', '排序': last + 1 + i, '啟用': true }))];
+    }, { done: '已新增「代墊」' }),
     bigedit: () => editBig(top().big),
     subcat: v => editSub(top().big, subsOf(top().big)[v]),
     subnew: () => editSub(top().big, null),

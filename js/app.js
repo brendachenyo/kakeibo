@@ -4,7 +4,7 @@ import { sync, post, validUrl, ERRORS } from './sync.js';
 import { icon } from './icons.js';
 import { setupManage } from './manage.js';
 
-const VERSION = '1.5.1'; // 與 sw.js 相同
+const VERSION = '1.6.0'; // 與 sw.js 相同
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const money = n => C.round(n).toLocaleString('en-US').replace('-', '−');
@@ -200,7 +200,7 @@ function resultView() {
   const list = visible(), sum = C.sums(list);
   let html = `<div class="totals" style="margin-top:12px"><div><span class="mute small">支出</span><b class="num">${money(sum.out)}</b></div>
     <div><span class="mute small">收入</span><b class="num in">${money(sum.income)}</b></div><div><span class="mute small">筆數</span><b class="num">${list.length}</b></div></div>
-    <p class="mute small" style="padding:6px 4px 0">支出以整筆總額計算，公帳還沒有對分。</p>`;
+    <p class="mute small" style="padding:6px 4px 0">支出以整筆總額計算，公帳還沒有對分。</p>${list.some(C.isAdvance) ? `<p class="small adv" style="padding:6px 4px 0">代墊 <b class="num">${money(sum.advance)}</b>，不算進支出。</p>` : ''}`;
   if (!list.length) return html + `<div class="empty"><p>這段期間沒有紀錄</p></div>`;
   const daily = new Map();
   list.forEach(t => daily.has(t['日期']) ? daily.get(t['日期']).push(t) : daily.set(t['日期'], [t]));
@@ -209,7 +209,7 @@ function resultView() {
     if (shown >= S.limit) break;
     shown += items.length;
     const s = C.sums(items);
-    html += `<div class="day num"><span>${day.replaceAll('-', '/')}（${C.weekday(day)}）</span><span>${s.income ? `收 ${money(s.income)}　` : ''}支 ${money(s.out)}</span></div>${rowsView(items)}`;
+    html += `<div class="day num"><span>${day.replaceAll('-', '/')}（${C.weekday(day)}）</span><span>${s.income ? `收 ${money(s.income)}　` : ''}支 ${money(s.out)}${items.some(C.isAdvance) ? `　代墊 ${money(s.advance)}` : ''}</span></div>${rowsView(items)}`;
   }
   if (shown < list.length) html += `<button class="btn alt" data-a="limit">再顯示 ${Math.min(300, list.length - shown)} 筆</button>`;
   return html;
@@ -223,7 +223,8 @@ const inPeriod = t => t['日期'].startsWith(S.date.slice(0, PERIOD[S.statMode])
 
 function statsView() {
   const mine = S.statBy === 'mine', list = S.tx.filter(inPeriod);
-  const out = list.filter(t => t['類型'] === '支出' && (mine || t['帳本'] === '公帳'));
+  const out = list.filter(t => t['類型'] === '支出' && !C.isAdvance(t) && (mine || t['帳本'] === '公帳'));
+  const adv = C.advances(S.tx).left;
   const amount = mine ? C.mineOf : t => t['總額'];
   const groups = C.group(out, mine ? C.lineOf : t => t['大類'], amount);
   const spent = groups.reduce((s, g) => s + g.sum, 0), income = C.sums(list).income;
@@ -234,7 +235,8 @@ function statsView() {
     ${mine ? `<div class="totals"><button data-a="stat" data-v="income"><span class="mute small">收入</span><b class="num in">${money(income)}</b></button>
       <button data-a="stat" data-v="out"><span class="mute small">支出</span><b class="num">${money(spent)}</b></button>
       <button data-a="stat" data-v="net"><span class="mute small">結餘</span><b class="num ${income < spent ? 'bad' : ''}">${money(income - spent)}</b></button></div>
-      <p class="mute small" style="padding:6px 4px">公帳只算我負擔的部分。旅遊以外的公帳合併成「${C.SHARED_LINE}」。</p>`
+      <p class="mute small" style="padding:6px 4px">公帳只算我負擔的部分。旅遊以外的公帳合併成「${C.SHARED_LINE}」。</p>
+      ${adv ? `<div class="card" style="padding:4px 16px;margin:4px 0 10px"><button class="line" data-a="advance"><span>代墊未收回<br><span class="mute small">到目前為止的全部，不算進支出</span></span><b class="num">${money(adv)}</b></button></div>` : ''}`
     : `<div class="totals" style="grid-template-columns:1fr"><button data-a="stat" data-v="out"><span class="mute small">公帳全額</span><b class="num">${money(spent)}</b></button></div>
       <p class="mute small" style="padding:6px 4px">依付款日期統計；結算金額請看「公帳」。</p>`}
     ${groupsView(groups, spent, 'line') || '<div class="empty"><p>這段期間沒有支出</p></div>'}`;
@@ -263,7 +265,7 @@ function paintDrill() {
   const groups = d.by ? C.group(list, keyOf(d.by), amount) : [];
   d.names = groups.map(g => g.name);
   $('#layer').innerHTML = `<section class="entry" id="drill" role="dialog" aria-label="${esc(d.title)}"><div class="bar"><button class="icon-btn" data-a="back" aria-label="返回">${icon('left')}</button><div style="text-align:center;min-width:0;padding:4px 0 8px"><h1 style="font-size:18px">${esc(d.title)}</h1>${d.when ? `<div class="mute small when">${d.when}</div>` : ''}</div><span style="width:44px"></span></div>
-    <div style="flex:1;overflow-y:auto;padding:0 4px 24px"><div class="totals" style="grid-template-columns:1fr 1fr"><div><span class="mute small">${d.net ? '結餘' : d.mine ? '我的部分' : '總額'}</span><b class="num">${money(sum)}</b></div><div><span class="mute small">筆數</span><b class="num">${list.length}</b></div></div>
+    <div style="flex:1;overflow-y:auto;padding:0 4px 24px"><div class="totals" style="grid-template-columns:1fr 1fr"><div><span class="mute small">${d.label || (d.net ? '結餘' : d.mine ? '我的部分' : '總額')}</span><b class="num">${money(sum)}</b></div><div><span class="mute small">筆數</span><b class="num">${list.length}</b></div></div>
     <div style="height:12px"></div>${groups.length > 1 || d.by === '大類' ? groupsView(groups, sum, 'deeper') + '<div style="height:12px"></div>' : ''}
     ${list.length ? rowsView(list, { mine: d.mine, date: true }) : '<div class="empty"><p>沒有交易</p></div>'}</div></section>`;
 }
@@ -426,7 +428,8 @@ function moreView() {
     <div class="card"><h2>自動工作</h2><p>固定收支上次執行：<span class="num">${esc(S.status.daily || '尚未執行')}</span></p><p>上次備份試算表：<span class="num">${esc(S.status.backup || '尚未備份')}</span></p>
       ${S.status.daily && S.status.daily < C.shift(C.today(), 'day', -2) ? '<p class="bad">每天的自動工作已經超過兩天沒有執行，請到 Apps Script 重新執行 setup。</p>' : ''}</div>
     <div class="card"><h2>不要記的項目</h2><p>以下項目會造成重複計算：</p><p>繳信用卡費、自己帳戶之間轉帳、買賣股票、${esc(partner())}的月結轉帳。</p>
-      <p class="mute small">退款：輸入金額時先按「−」。海外刷卡：在記一筆的「更多」打開「加海外手續費」。</p></div>
+      <p class="mute small">退款：輸入金額時先按「−」。海外刷卡：在記一筆的「更多」打開「加海外手續費」。</p>
+      <p class="mute small">幫別人先付的錢：類別選「代墊」，子類「墊付」；收到還款時選「還款」並記負數。代墊不算進支出。</p></div>
     <div class="card"><h2>資料與金鑰</h2><p>資料都存在你的 Google 試算表。</p>
       ${/^https:\/\/docs\.google\.com\//.test(S.meta.url) ? `<a class="btn alt" href="${esc(S.meta.url)}" target="_blank" rel="noopener">打開試算表</a>` : ''}
       <button class="btn alt" data-a="rekey">更換金鑰</button></div>
@@ -473,13 +476,13 @@ function applyTrip() {
   if (hit && f.autoTrip !== hit['名稱']) {
     if (!f.autoTrip) f.before = [t['大類'], t['子類']];
     f.autoTrip = t['旅程'] = hit['名稱'];
-    if (t['大類'] !== '旅遊') { t['大類'] = '旅遊'; t['子類'] = ''; }
+    if (!['旅遊', C.ADVANCE].includes(t['大類'])) { t['大類'] = '旅遊'; t['子類'] = ''; }
   } else if (!hit && f.autoTrip) undoTrip();
 }
 function undoTrip() {
   const f = S.form;
   if (f.t['旅程'] === f.autoTrip) f.t['旅程'] = '';
-  [f.t['大類'], f.t['子類']] = f.before;
+  if (f.t['大類'] !== C.ADVANCE) [f.t['大類'], f.t['子類']] = f.before; // 自己選了代墊就保留
   f.autoTrip = '';
 }
 
@@ -573,6 +576,7 @@ async function saveForm() {
   if (!d['原幣金額']) return toast('請輸入金額');
   if (!d['大類']) return toast('請選類別');
   if (!d['子類'] && cats().some(c => c['啟用'] && c['類型'] === d['類型'] && c['大類'] === d['大類'] && c['子類'])) return toast('請選子類');
+  if (C.isAdvance(d) && d['子類'] === C.REPAY && d['總額'] > 0) return toast('還款要記負數，請先按「−」再輸入金額');
   if (d['幣別'] === 'USD' && f.t['匯率'] === 1) return toast('請到「更多」填匯率');
   saving = true;
   try {
@@ -581,7 +585,7 @@ async function saveForm() {
     const items = await guard(f.isNew ? null : S.tx.find(x => x.id === t.id), t);
     if (!items) return;
     await DB.save(...items);
-    if (f.isNew && !f.fixed && d['類型'] === '支出') {
+    if (f.isNew && !f.fixed && d['類型'] === '支出' && !C.isAdvance(d)) { // 代墊不常記，不當成下次的預設
       S.last = { book: d['帳本'], pay: d['付款方式'] || f.lastPay, big: f.autoTrip ? S.last.big : d['大類'] };
       await DB.set('last', S.last);
     }
@@ -654,6 +658,7 @@ const act = {
     const f = S.form, t = f.t;
     if (t['類型'] === v) return;
     if (f.autoTrip) undoTrip();
+    f.kept = null;
     t['類型'] = v; t['子類'] = '';
     if (v === '收入') {
       Object.assign(t, { '帳本': '私帳', '付款人': '我', '旅程': '', '大類': '', '付款方式': pays().find(p => p['類型'] === '轉帳' && p['啟用'])?.['名稱'] || '' });
@@ -668,6 +673,7 @@ const act = {
   book: v => {
     const t = S.form.t;
     if (t['帳本'] === v) return;
+    if (t['大類'] === C.ADVANCE) return toast('代墊固定記私帳。要記公帳請先換類別');
     t['帳本'] = v; t['我的比例'] = 0.5; t['結算月份'] = '';
     if (v === '私帳' && t['付款人'] !== '我') { t['付款人'] = '我'; t['付款方式'] = S.form.lastPay; }
     paintEntry();
@@ -679,10 +685,31 @@ const act = {
     t['付款方式'] = mine ? '' : S.form.lastPay; // 對方用哪張卡不需要記
     paintEntry();
   },
-  big: v => { const t = S.form.t; if (t['大類'] !== v) { t['大類'] = v; t['子類'] = ''; } paintEntry(); },
-  sub: v => { S.form.t['子類'] = v; paintEntry(); },
+  big: v => {
+    const f = S.form, t = f.t, pick = ['帳本', '付款人', '我的比例', '結算月份', '付款方式'];
+    if (t['大類'] !== v) {
+      if (f.kept) { Object.assign(t, f.kept); f.kept = null; } // 離開代墊：恢復原本的帳本與付款方式
+      t['大類'] = v; t['子類'] = '';
+      if (v === C.ADVANCE && t['類型'] === '支出') {
+        f.kept = Object.fromEntries(pick.map(k => [k, t[k]]));
+        if (t['付款人'] !== '我') t['付款方式'] = f.lastPay;
+        Object.assign(t, { '帳本': '私帳', '付款人': '我', '結算月份': '' });
+      }
+    }
+    paintEntry();
+  },
+  sub: v => {
+    const f = S.form, t = f.t, was = t['子類'];
+    t['子類'] = v;
+    if (t['大類'] === C.ADVANCE && f.isNew && was !== v) { // 還款不是刷卡，預設改成轉帳，才不會混進信用卡核對
+      if (v === C.REPAY) { f.cardPay = t['付款方式']; t['付款方式'] = pays().find(p => p['類型'] === '轉帳' && p['啟用'])?.['名稱'] || ''; }
+      else if (was === C.REPAY) t['付款方式'] = f.cardPay ?? t['付款方式'];
+    }
+    paintEntry();
+  },
   usual: v => {
     const t = S.form.t, x = C.frequent(S.tx).filter(y => !t['旅程'] || y['大類'] === '旅遊')[v];
+    S.form.kept = null;
     Object.assign(t, x); t['我的比例'] = 0.5; t['結算月份'] = '';
     $('#layer').innerHTML = ''; paintEntry();
   },
@@ -712,14 +739,15 @@ const act = {
   statmove: v => { S.date = C.shift(S.date, S.statMode, Number(v)); render(); },
   stat: v => {
     const mine = S.statBy === 'mine';
-    const of = type => () => S.tx.filter(t => inPeriod(t) && (mine || t['帳本'] === '公帳') && (!type || t['類型'] === type));
+    const of = type => () => S.tx.filter(t => inPeriod(t) && !C.isAdvance(t) && (mine || t['帳本'] === '公帳') && (!type || t['類型'] === type));
     if (v === 'income') openDrill({ title: '收入', when: periodName(), pick: of('收入'), mine: true, by: '大類' });
     if (v === 'out') openDrill({ title: '支出', when: periodName(), pick: of('支出'), mine, by: mine ? 'line' : '大類' });
     if (v === 'net') openDrill({ title: '結餘', when: periodName(), pick: of(''), mine: true, net: true });
   },
+  advance: () => openDrill({ title: '代墊', label: '未收回', pick: () => S.tx.filter(C.isAdvance) }),
   line: v => {
     const mine = S.statBy === 'mine', name = S.names[v], key = keyOf(mine ? 'line' : '大類');
-    openDrill({ title: name, when: periodName(), mine, by: name === C.SHARED_LINE ? '大類' : '子類', pick: () => S.tx.filter(t => inPeriod(t) && t['類型'] === '支出' && (mine || t['帳本'] === '公帳') && key(t) === name) });
+    openDrill({ title: name, when: periodName(), mine, by: name === C.SHARED_LINE ? '大類' : '子類', pick: () => S.tx.filter(t => inPeriod(t) && t['類型'] === '支出' && !C.isAdvance(t) && (mine || t['帳本'] === '公帳') && key(t) === name) });
   },
   deeper: v => {
     const d = S.drill.at(-1), name = d.names[v], key = keyOf(d.by);
@@ -780,7 +808,7 @@ document.addEventListener('change', e => {
     if (el.value === 'TWD') f.expr = String(C.round(C.evaluate(f.expr)) || '');
   } else if (k === '旅程') {
     f.t['旅程'] = el.value;
-    if (el.value && f.t['大類'] !== '旅遊') { f.t['大類'] = '旅遊'; f.t['子類'] = ''; }
+    if (el.value && !['旅遊', C.ADVANCE].includes(f.t['大類'])) { f.t['大類'] = '旅遊'; f.t['子類'] = ''; }
     if (f.autoTrip) { f.autoTrip = ''; f.skipTrip = true; }
   } else f.t[k] = el.value;
   paintEntry();
